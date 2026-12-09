@@ -3,7 +3,7 @@
 A runtime-free plugin and service container for Rust. It owns resource lifetimes and leaves scheduling to the host.
 
 [![crates.io](https://img.shields.io/crates/v/veynu.svg)](https://crates.io/crates/veynu)
-[![docs.rs](https://docs.rs/veynu/badge.svg)](https://docs.rs/veynu)
+[![docs.rs](https://img.shields.io/docsrs/veynu)](https://docs.rs/veynu)
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 

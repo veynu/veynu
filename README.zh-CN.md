@@ -3,7 +3,7 @@
 无运行时依赖的 Rust 插件/服务容器。它只负责资源的归属与回收，调度交给 host。
 
 [![crates.io](https://img.shields.io/crates/v/veynu.svg)](https://crates.io/crates/veynu)
-[![docs.rs](https://docs.rs/veynu/badge.svg)](https://docs.rs/veynu)
+[![docs.rs](https://img.shields.io/docsrs/veynu)](https://docs.rs/veynu)
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
