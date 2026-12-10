@@ -3,10 +3,14 @@
   "pkgManagers": {
     "rust": {
       "version": true,
+      "postversion": {
+        "command": "cargo update --workspace -q",
+        "runFromRoot": true
+      },
       "getPublishedVersion": {
         "use": "fetch:check",
         "options": {
-          "url": "https://crates.io/api/v1/crates/${ pkg.pkg }/${ pkg.pkgFile.version }"
+          "url": "https://crates.io/api/v1/crates/${ pkg.pkgFile.pkg.package.name }/${ pkg.pkgFile.version }"
         }
       },
       "publish": [
