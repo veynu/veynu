@@ -1,4 +1,4 @@
-use std::{error::Error as StdError, rc::Rc, sync::Arc};
+use std::{error::Error as StdError, sync::Arc};
 
 use async_trait::async_trait;
 use futures::executor::block_on;
@@ -11,20 +11,20 @@ impl Service for Config {
     }
 }
 
-#[async_trait(?Send)]
+#[async_trait]
 impl Plugin for Config {
     fn name(&self) -> &str {
         "config"
     }
 
-    async fn setup(&self, ctx: &Context) -> Result<(), Box<dyn StdError>> {
-        ctx.provide(Rc::new(Config))?;
+    async fn setup(&self, ctx: &Context) -> Result<(), Box<dyn StdError + Send + Sync>> {
+        ctx.provide(Arc::new(Config))?;
         Ok(())
     }
 }
 
 struct DbPlugin;
-#[async_trait(?Send)]
+#[async_trait]
 impl Plugin for DbPlugin {
     fn name(&self) -> &str {
         "db"
@@ -34,7 +34,7 @@ impl Plugin for DbPlugin {
         vec![Dependency::required("config")]
     }
 
-    async fn setup(&self, ctx: &Context) -> Result<(), Box<dyn StdError>> {
+    async fn setup(&self, ctx: &Context) -> Result<(), Box<dyn StdError + Send + Sync>> {
         ctx.get::<Config>("config").ok_or("no config")?;
         ctx.effect(Effect::from_sync(|| println!("db closed")))
             .await?;
@@ -43,7 +43,7 @@ impl Plugin for DbPlugin {
 }
 
 struct MailPlugin;
-#[async_trait(?Send)]
+#[async_trait]
 impl Plugin for MailPlugin {
     fn name(&self) -> &str {
         "mail"
@@ -53,7 +53,7 @@ impl Plugin for MailPlugin {
         vec![Dependency::required("smtp")]
     }
 
-    async fn setup(&self, _ctx: &Context) -> Result<(), Box<dyn StdError>> {
+    async fn setup(&self, _ctx: &Context) -> Result<(), Box<dyn StdError + Send + Sync>> {
         Ok(())
     }
 }

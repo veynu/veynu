@@ -1,6 +1,8 @@
-use std::{any::Any, sync::Arc};
+use std::any::Any;
 
-pub trait Service: Any + 'static {
+use std::sync::Arc;
+
+pub trait Service: Any + Send + Sync + 'static {
     fn name(&self) -> &str;
 }
 

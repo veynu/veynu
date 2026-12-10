@@ -1,7 +1,14 @@
-use std::{cell::Cell, cell::RefCell, error::Error as StdError, rc::Rc};
+use std::{
+    error::Error as StdError,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use async_trait::async_trait;
 use futures::executor::block_on;
+use parking_lot::Mutex;
 use veynu::{Context, Dependency, Effect, Error, FiberState, Plugin, Service};
 
 struct Svc {
@@ -10,8 +17,8 @@ struct Svc {
 }
 
 impl Svc {
-    fn new(name: &'static str, value: u32) -> Rc<Self> {
-        Rc::new(Self { name, value })
+    fn new(name: &'static str, value: u32) -> Arc<Self> {
+        Arc::new(Self { name, value })
     }
 }
 
@@ -43,13 +50,13 @@ struct SetupFail {
     service: &'static str,
 }
 
-#[async_trait(?Send)]
+#[async_trait]
 impl Plugin for SetupFail {
     fn name(&self) -> &str {
         "setup-fail"
     }
 
-    async fn setup(&self, ctx: &Context) -> Result<(), Box<dyn StdError>> {
+    async fn setup(&self, ctx: &Context) -> Result<(), Box<dyn StdError + Send + Sync>> {
         ctx.provide(Svc::new(self.service, 1))?;
         Err("boom".into())
     }
@@ -57,10 +64,10 @@ impl Plugin for SetupFail {
 
 struct MissingDep {
     dep: &'static str,
-    called: Rc<Cell<bool>>,
+    called: Arc<AtomicBool>,
 }
 
-#[async_trait(?Send)]
+#[async_trait]
 impl Plugin for MissingDep {
     fn name(&self) -> &str {
         "missing-dep"
@@ -70,21 +77,21 @@ impl Plugin for MissingDep {
         vec![Dependency::required(self.dep)]
     }
 
-    async fn setup(&self, _ctx: &Context) -> Result<(), Box<dyn StdError>> {
-        self.called.set(true);
+    async fn setup(&self, _ctx: &Context) -> Result<(), Box<dyn StdError + Send + Sync>> {
+        self.called.store(true, Ordering::Relaxed);
         Ok(())
     }
 }
 
 struct SelfDispose;
 
-#[async_trait(?Send)]
+#[async_trait]
 impl Plugin for SelfDispose {
     fn name(&self) -> &str {
         "self-dispose"
     }
 
-    async fn setup(&self, ctx: &Context) -> Result<(), Box<dyn StdError>> {
+    async fn setup(&self, ctx: &Context) -> Result<(), Box<dyn StdError + Send + Sync>> {
         ctx.dispose().await;
         Ok(())
     }
@@ -104,7 +111,7 @@ fn provide_then_get_and_duplicate() {
 #[test]
 fn provides_dyn_trait_object() {
     let ctx = Context::new();
-    let service: Rc<dyn Greet> = Rc::new(Hello);
+    let service: Arc<dyn Greet> = Arc::new(Hello);
     ctx.provide(service).unwrap();
 
     let got = ctx.get::<dyn Greet>("hello").unwrap();
@@ -154,16 +161,16 @@ fn parent_dispose_disposes_forked_child() {
 #[test]
 fn effects_are_disposed_in_lifo_order() {
     let ctx = Context::new();
-    let log = Rc::new(RefCell::new(Vec::new()));
+    let log = Arc::new(Mutex::new(Vec::new()));
 
     for id in 0..3 {
         let log = log.clone();
-        block_on(ctx.effect(Effect::from_sync(move || log.borrow_mut().push(id)))).unwrap();
+        block_on(ctx.effect(Effect::from_sync(move || log.lock().push(id)))).unwrap();
     }
 
     block_on(ctx.dispose());
 
-    assert_eq!(*log.borrow(), vec![2, 1, 0]);
+    assert_eq!(*log.lock(), vec![2, 1, 0]);
 }
 
 #[test]
@@ -178,7 +185,7 @@ fn setup_failure_returns_setup_error_and_rolls_back() {
 #[test]
 fn missing_dependency_fails_before_setup() {
     let ctx = Context::new();
-    let called = Rc::new(Cell::new(false));
+    let called = Arc::new(AtomicBool::new(false));
 
     let result = block_on(ctx.plugin(MissingDep {
         dep: "dep",
@@ -186,7 +193,7 @@ fn missing_dependency_fails_before_setup() {
     }));
 
     assert!(matches!(result, Err(Error::Missing { .. })));
-    assert!(!called.get());
+    assert!(!called.load(Ordering::Relaxed));
 }
 
 #[test]
@@ -203,12 +210,14 @@ fn effect_after_dispose_runs_immediately() {
     let ctx = Context::new();
     block_on(ctx.dispose());
 
-    let ran = Rc::new(Cell::new(false));
+    let ran = Arc::new(AtomicBool::new(false));
     let flag = ran.clone();
-    let result = block_on(ctx.effect(Effect::from_sync(move || flag.set(true))));
+    let result = block_on(ctx.effect(Effect::from_sync(move || {
+        flag.store(true, Ordering::Relaxed)
+    })));
 
     assert!(matches!(result, Err(Error::Closed)));
-    assert!(ran.get());
+    assert!(ran.load(Ordering::Relaxed));
 }
 
 #[test]

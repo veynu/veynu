@@ -31,6 +31,6 @@ pub enum Error {
     Setup {
         plugin: SmolStr,
         #[source]
-        source: Box<dyn std::error::Error + 'static>,
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
 }

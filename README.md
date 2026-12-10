@@ -11,7 +11,7 @@ A runtime-free plugin and service container for Rust. It owns resource lifetimes
 
 - 🧩 Synchronous `provide`, visible immediately
 - 🎯 Isolation by name, no fallback
-- 🪄 `Rc<dyn Trait>` support
+- 🪄 `Arc<dyn Trait>` support
 - 🧹 Explicit async `dispose`, LIFO cleanup
 - 🚫 No async runtime required
 
@@ -29,7 +29,7 @@ futures = "0.3"
 ## Quick Start
 
 ```rust
-use std::{error::Error as StdError, rc::Rc};
+use std::{error::Error as StdError, sync::Arc};
 
 use async_trait::async_trait;
 use futures::executor::block_on;
@@ -55,7 +55,7 @@ impl Clock for SystemClock {
 
 struct Report;
 
-#[async_trait(?Send)]
+#[async_trait]
 impl Plugin for Report {
     fn name(&self) -> &str {
         "report"
@@ -65,8 +65,8 @@ impl Plugin for Report {
         vec![Dependency::required("clock")]
     }
 
-    async fn setup(&self, ctx: &Context) -> Result<(), Box<dyn StdError>> {
-        // `inject` guarantees this is present, so a `None` here means the lookup name is wrong.
+    async fn setup(&self, ctx: &Context) -> Result<(), Box<dyn StdError + Send + Sync>> {
+        // `inject` is checked before setup, but a concurrent disposal may still remove the service.
         let clock = ctx.get::<dyn Clock>("clock").ok_or("clock missing")?;
         // Cleanup registered here runs when this child context is disposed.
         ctx.effect(Effect::from_sync(|| println!("report closed")))
@@ -79,7 +79,7 @@ impl Plugin for Report {
 fn main() -> Result<(), Box<dyn StdError>> {
     block_on(async {
         let app = Context::new();
-        app.provide(Rc::new(SystemClock) as Rc<dyn Clock>)?;
+        app.provide(Arc::new(SystemClock) as Arc<dyn Clock>)?;
 
         let report = app.plugin(Report).await?;
         println!("state = {:?}", report.state());
@@ -102,7 +102,7 @@ report closed
 ## Concepts
 
 - **`Context`** — the handle you work with: a service table plus a fiber. `new()` creates a root, `fork()` adds a child that dies with its parent, `isolate(name)` opens a slot that shadows the global table, `root()` returns to the root fiber.
-- **`Service`** — anything with `name()` that is `Any + 'static`. `Box<S>` and `Arc<S>` are covered.
+- **`Service`** — anything with `name()` that is `Any + Send + Sync + 'static`. `Box<S>` and `Arc<S>` are covered.
 - **`Plugin`** — `name()` plus optional `inject()` dependencies and an async `setup()` that receives a fresh child context.
 - **`Dependency`** — a service name with a mode: `required()` fails mounting when absent, `optional()` never blocks.
 - **`Effect`** — cleanup attached to a fiber, via `from_sync` or `from_future`. `Context::effect` returns a `Disposable`.
@@ -118,15 +118,15 @@ Full API on [docs.rs](https://docs.rs/veynu).
 | Setup failure | The child context is disposed, so everything `setup` registered is rolled back. |
 | Effect on a closed context | The cleanup runs immediately and `effect()` returns `Error::Closed`. |
 | `dispose()` on `root()` | Disposes the entire tree, since it targets the root fiber. |
-| Repeated `dispose()` | A no-op once the fiber is not `Active`. |
+| Repeated `dispose()` | A no-op once the fiber is not `Active`; a concurrent second call does not wait for the first to finish. |
 
 `Error` variants: `Closed` / `Duplicate` / `Missing` / `Setup`.
 
 ## Design
 
-- **No runtime.** veynu never spawns, blocks, or polls; you provide the executor.
+- **No executor.** veynu never spawns or calls `block_on`; the host drives every async call. Short `parking_lot::Mutex` critical sections may block briefly.
 - **No scheduling.** Start, stop, restart, ordering, and retries are host policies — see [`examples/app.rs`](examples/app.rs).
-- **No cleanup in `Drop`, and no `Send`.** Disposal is always explicit and async, and everything stays on one thread.
+- **No cleanup in `Drop`.** Disposal is always explicit and async. `Context`, `Effect`, `Disposable`, `Error`, and plugin values are `Send + Sync`; setup and disposal futures are `Send`.
 
 ## Example
 

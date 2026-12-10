@@ -1,7 +1,6 @@
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use crate::effect::{Disposable, Effect};
 
@@ -13,49 +12,60 @@ pub enum FiberState {
 }
 
 struct FiberInner {
-    state: Cell<FiberState>,
-    effects: RefCell<Vec<Disposable>>,
+    state: Mutex<State>,
+}
+
+struct State {
+    state: FiberState,
+    effects: Vec<Disposable>,
 }
 
 #[derive(Clone)]
 pub(crate) struct Fiber {
-    inner: Rc<FiberInner>,
+    inner: Arc<FiberInner>,
 }
 
 impl Fiber {
     pub(crate) fn new() -> Self {
         Self {
-            inner: Rc::new(FiberInner {
-                state: Cell::new(FiberState::Active),
-                effects: RefCell::new(Vec::new()),
+            inner: Arc::new(FiberInner {
+                state: Mutex::new(State {
+                    state: FiberState::Active,
+                    effects: Vec::new(),
+                }),
             }),
         }
     }
 
     pub(crate) fn state(&self) -> FiberState {
-        self.inner.state.get()
+        self.inner.state.lock().state
     }
 
     pub(crate) fn effect(&self, effect: Effect) -> std::result::Result<Disposable, Effect> {
-        if self.state() != FiberState::Active {
+        let mut state = self.inner.state.lock();
+        if state.state != FiberState::Active {
             return Err(effect);
         }
 
         let disposable = Disposable::new(effect);
-        self.inner.effects.borrow_mut().push(disposable.clone());
+        state.effects.push(disposable.clone());
         Ok(disposable)
     }
 
     pub(crate) async fn dispose(&self) {
-        if self.state() != FiberState::Active {
-            return;
-        }
+        let effects = {
+            let mut state = self.inner.state.lock();
+            if state.state != FiberState::Active {
+                return;
+            }
+            state.state = FiberState::Disposing;
+            std::mem::take(&mut state.effects)
+        };
 
-        self.inner.state.set(FiberState::Disposing);
-        let effects = self.inner.effects.take();
         for effect in effects.into_iter().rev() {
             effect.dispose().await;
         }
-        self.inner.state.set(FiberState::Disposed);
+
+        self.inner.state.lock().state = FiberState::Disposed;
     }
 }

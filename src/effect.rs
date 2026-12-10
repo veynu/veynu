@@ -1,8 +1,10 @@
-use std::{cell::Cell, future::Future, pin::Pin, rc::Rc};
+use std::{future::Future, pin::Pin, sync::Arc};
+
+use parking_lot::Mutex;
 
 pub enum Effect {
-    Sync(Box<dyn FnOnce() + 'static>),
-    Async(Pin<Box<dyn Future<Output = ()> + 'static>>),
+    Sync(Mutex<Box<dyn FnOnce() + Send + 'static>>),
+    Async(Mutex<Pin<Box<dyn Future<Output = ()> + Send + 'static>>>),
 }
 
 impl Effect {
@@ -13,32 +15,33 @@ impl Effect {
         matches!(self, Self::Async(..))
     }
 
-    pub fn from_sync(effect: impl FnOnce() + 'static) -> Self {
-        Self::Sync(Box::new(effect))
+    pub fn from_sync(effect: impl FnOnce() + Send + 'static) -> Self {
+        Self::Sync(Mutex::new(Box::new(effect)))
     }
 
-    pub fn from_future(future: impl Future<Output = ()> + 'static) -> Self {
-        Self::Async(Box::pin(future))
+    pub fn from_future(future: impl Future<Output = ()> + Send + 'static) -> Self {
+        Self::Async(Mutex::new(Box::pin(future)))
     }
 
     pub(crate) async fn run(self) {
         match self {
-            Self::Sync(effect) => effect(),
-            Self::Async(future) => future.await,
+            Self::Sync(effect) => (effect.into_inner())(),
+            Self::Async(future) => future.into_inner().await,
         }
     }
 }
 
 #[derive(Clone)]
-pub struct Disposable(Rc<Cell<Option<Effect>>>);
+pub struct Disposable(Arc<Mutex<Option<Effect>>>);
 
 impl Disposable {
     pub(crate) fn new(effect: Effect) -> Self {
-        Self(Rc::new(Cell::new(Some(effect))))
+        Self(Arc::new(Mutex::new(Some(effect))))
     }
 
     pub async fn dispose(&self) {
-        let Some(effect) = self.0.take() else {
+        let effect = self.0.lock().take();
+        let Some(effect) = effect else {
             return;
         };
         effect.run().await;
