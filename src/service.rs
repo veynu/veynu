@@ -1,19 +1,13 @@
 use std::any::Any;
 
-use std::sync::Arc;
+use smol_str::SmolStr;
 
+/// A service that can be registered in a [`crate::Context`].
+///
+/// The name is static: the type itself identifies the registration, so
+/// [`crate::Context::get`] takes no name argument. Implement it for concrete
+/// types and, independently, for object-safe trait objects such as
+/// `dyn Clock`.
 pub trait Service: Any + Send + Sync + 'static {
-    fn name(&self) -> &str;
-}
-
-impl<S: Service> Service for Box<S> {
-    fn name(&self) -> &str {
-        (**self).name()
-    }
-}
-
-impl<S: Service> Service for Arc<S> {
-    fn name(&self) -> &str {
-        (**self).name()
-    }
+    fn name() -> SmolStr;
 }

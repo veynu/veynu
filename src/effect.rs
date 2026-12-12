@@ -1,49 +1,70 @@
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::sync::Weak;
 
-use parking_lot::Mutex;
+use parking_lot::MutexGuard;
+use trexa::Key;
 
-pub enum Effect {
-    Sync(Mutex<Box<dyn FnOnce() + Send + 'static>>),
-    Async(Mutex<Pin<Box<dyn Future<Output = ()> + Send + 'static>>>),
-}
+use crate::fiber::{Fiber, Inner, Resource};
+use crate::{Error, Result};
 
-impl Effect {
-    pub const fn is_sync(&self) -> bool {
-        matches!(self, Self::Sync(..))
-    }
-    pub const fn is_async(&self) -> bool {
-        matches!(self, Self::Async(..))
-    }
+/// A user cleanup registered with a context.
+///
+/// Effects are boxed closures so that [`crate::Context::effect`] accepts a
+/// closure directly. They are invoked at most once.
+pub type Effect = Box<dyn FnOnce() + Send + 'static>;
 
-    pub fn from_sync(effect: impl FnOnce() + Send + 'static) -> Self {
-        Self::Sync(Mutex::new(Box::new(effect)))
-    }
-
-    pub fn from_future(future: impl Future<Output = ()> + Send + 'static) -> Self {
-        Self::Async(Mutex::new(Box::pin(future)))
-    }
-
-    pub(crate) async fn run(self) {
-        match self {
-            Self::Sync(effect) => (effect.into_inner())(),
-            Self::Async(future) => future.into_inner().await,
-        }
-    }
-}
-
+/// A handle to one registration inside a context.
+///
+/// Disposing it unregisters the service and runs its cleanup. The handle is
+/// weak, so it never keeps the context alive, and disposing it twice is a
+/// no-op.
 #[derive(Clone)]
-pub struct Disposable(Arc<Mutex<Option<Effect>>>);
+pub struct Disposable {
+    fiber: Weak<Fiber>,
+    key: Key,
+}
 
 impl Disposable {
-    pub(crate) fn new(effect: Effect) -> Self {
-        Self(Arc::new(Mutex::new(Some(effect))))
+    #[inline]
+    pub(crate) const fn new(fiber: Weak<Fiber>, key: Key) -> Self {
+        Self { fiber, key }
     }
 
-    pub async fn dispose(&self) {
-        let effect = self.0.lock().take();
-        let Some(effect) = effect else {
-            return;
+    pub fn dispose(&self) -> Result<()> {
+        let Some(fiber) = self.fiber.upgrade() else {
+            return Ok(());
         };
-        effect.run().await;
+        let mut inner = fiber.lock();
+        let active = inner.state.is_active();
+        let Some(Resource::Effect(slot)) = inner.resources.get_mut(self.key) else {
+            return Ok(());
+        };
+        if !active {
+            return Err(Error::FiberBusy);
+        }
+        let effect = slot.take().ok_or(Error::FiberBusy)?;
+        Cleanup {
+            inner: &mut inner,
+            key: self.key,
+        }
+        .invoke(effect);
+        Ok(())
+    }
+}
+
+pub(crate) struct Cleanup<'a, 'm> {
+    pub(crate) inner: &'a mut MutexGuard<'m, Inner>,
+    pub(crate) key: Key,
+}
+
+impl Cleanup<'_, '_> {
+    #[inline]
+    pub(crate) fn invoke(self, effect: Effect) {
+        MutexGuard::unlocked(self.inner, effect);
+    }
+}
+
+impl Drop for Cleanup<'_, '_> {
+    fn drop(&mut self) {
+        self.inner.resources.remove(self.key);
     }
 }

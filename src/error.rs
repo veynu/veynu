@@ -1,36 +1,28 @@
-use miette::Diagnostic;
 use smol_str::SmolStr;
-use thiserror::Error;
 
-#[derive(Debug, Error, Diagnostic)]
 #[non_exhaustive]
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
 pub enum Error {
-    #[error("context is closed")]
+    #[error("service `{0}` is already provided in this scope")]
     #[diagnostic(
-        code(veynu::closed),
-        help("the context or one of its parents has been disposed")
+        code(veynu::duplicate_service),
+        help("reuse the registered service or unregister it before providing it again")
     )]
-    Closed,
+    DuplicateService(SmolStr),
 
-    #[error("service `{0}` is already provided")]
+    #[error("context is disposed")]
     #[diagnostic(
-        code(veynu::duplicate),
-        help("each service name can only be provided once per scope; use isolate() to shadow it")
+        code(veynu::fiber_disposed),
+        help("use an active context to provide, fork, or register effects")
     )]
-    Duplicate(SmolStr),
+    FiberDisposed,
 
-    #[error("plugin `{plugin}` requires missing service `{service}`")]
+    #[error("context is busy disposing")]
     #[diagnostic(
-        code(veynu::missing),
-        help("provide `{service}` before mounting `{plugin}`")
+        code(veynu::fiber_busy),
+        help(
+            "Retry after the running cleanup finishes. If context disposal has started, retry Context::dispose"
+        )
     )]
-    Missing { plugin: SmolStr, service: SmolStr },
-
-    #[error("plugin `{plugin}` setup failed")]
-    #[diagnostic(code(veynu::setup))]
-    Setup {
-        plugin: SmolStr,
-        #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
-    },
+    FiberBusy,
 }

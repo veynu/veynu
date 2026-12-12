@@ -1,148 +1,79 @@
 # veynu
 
-A runtime-free plugin and service container for Rust. It owns resource lifetimes and leaves scheduling to the host.
+A lightweight, thread-safe Rust library for scope isolation and resource lifecycle management, independent of any async runtime.
 
-[![crates.io](https://img.shields.io/crates/v/veynu.svg)](https://crates.io/crates/veynu)
+[![Crates.io](https://img.shields.io/crates/v/veynu.svg)](https://crates.io/crates/veynu)
 [![docs.rs](https://img.shields.io/docsrs/veynu)](https://docs.rs/veynu)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-## Features
+## Introduction
 
-- 🧩 Synchronous `provide`, visible immediately
-- 🎯 Isolation by name, no fallback
-- 🪄 `Arc<dyn Trait>` support
-- 🧹 Explicit async `dispose`, LIFO cleanup
-- 🚫 No async runtime required
+`Context` combines a Scope with a Fiber. A Scope decides what is visible, and a Fiber decides what is owned and when it is cleaned up. Cloning a Context shares both. `fork` shares the Scope but creates a new Fiber, so a child sees the same services while cleaning up its own registrations independently. `extend` creates a fresh Scope under a new Fiber and starts empty. Disposing a child releases only its own registrations, and a parent disposing later cleans up the children still registered. `join` copies weak entry references from another Scope into the receiver, which keeps imported services visible without transferring ownership.
 
-## Installation
+## Getting Started
 
-```toml
-[dependencies]
-veynu = "0.1"
-async-trait = "0.1"
-
-[dev-dependencies]
-futures = "0.3"
-```
-
-## Quick Start
+Run [`cargo run --example app`](examples/app.rs) for a minimal effect demo. The snippet below walks through scope isolation.
 
 ```rust
-use std::{error::Error as StdError, sync::Arc};
+use std::{error::Error, sync::Arc};
 
-use async_trait::async_trait;
-use futures::executor::block_on;
-use veynu::{Context, Dependency, Effect, Plugin, Service};
+use smol_str::SmolStr;
+use veynu::{Context, Service};
 
-trait Clock: Service {
-    fn now(&self) -> u32;
-}
+struct Config;
 
-struct SystemClock;
-
-impl Service for SystemClock {
-    fn name(&self) -> &str {
-        "clock"
+impl Service for Config {
+    fn name() -> SmolStr {
+        "config".into()
     }
 }
 
-impl Clock for SystemClock {
-    fn now(&self) -> u32 {
-        42
-    }
-}
+fn main() -> Result<(), Box<dyn Error>> {
+    let app = Context::new();
+    let registration = app.provide(Arc::new(Config))?;
 
-struct Report;
+    let isolated = app.extend()?;
+    assert!(isolated.get::<Config>().is_none());
 
-#[async_trait]
-impl Plugin for Report {
-    fn name(&self) -> &str {
-        "report"
-    }
+    let view = isolated.join(&app)?;
+    assert!(view.get::<Config>().is_some());
 
-    fn inject(&self) -> Vec<Dependency> {
-        vec![Dependency::required("clock")]
-    }
+    registration.dispose()?;
+    assert!(view.get::<Config>().is_none());
 
-    async fn setup(&self, ctx: &Context) -> Result<(), Box<dyn StdError + Send + Sync>> {
-        // `inject` is checked before setup, but a concurrent disposal may still remove the service.
-        let clock = ctx.get::<dyn Clock>("clock").ok_or("clock missing")?;
-        // Cleanup registered here runs when this child context is disposed.
-        ctx.effect(Effect::from_sync(|| println!("report closed")))
-            .await?;
-        println!("report sees clock = {}", clock.now());
-        Ok(())
-    }
-}
-
-fn main() -> Result<(), Box<dyn StdError>> {
-    block_on(async {
-        let app = Context::new();
-        app.provide(Arc::new(SystemClock) as Arc<dyn Clock>)?;
-
-        let report = app.plugin(Report).await?;
-        println!("state = {:?}", report.state());
-
-        report.dispose().await;
-        app.dispose().await;
-        Ok(())
-    })
+    app.dispose()?;
+    Ok(())
 }
 ```
 
-Output:
+## Features
 
-```text
-report sees clock = 42
-state = Active
-report closed
-```
+- Isolate services with `extend` and import them explicitly with `join`
+- Forked and extended children dispose separately, the parent cleans up the rest
+- Typed access to concrete services and `Arc<dyn Trait>`
+- `Disposable` handles for explicit unregistration
+- Hierarchical LIFO cleanup through explicit disposal
+- Thread-safe contexts with synchronous operations
 
-## Concepts
+### Scopes
 
-- **`Context`** — the handle you work with: a service table plus a fiber. `new()` creates a root, `fork()` adds a child that dies with its parent, `isolate(name)` opens a slot that shadows the global table, `root()` returns to the root fiber.
-- **`Service`** — anything with `name()` that is `Any + Send + Sync + 'static`. `Box<S>` and `Arc<S>` are covered.
-- **`Plugin`** — `name()` plus optional `inject()` dependencies and an async `setup()` that receives a fresh child context.
-- **`Dependency`** — a service name with a mode: `required()` fails mounting when absent, `optional()` never blocks.
-- **`Effect`** — cleanup attached to a fiber, via `from_sync` or `from_future`. `Context::effect` returns a `Disposable`.
+| Operation | Visibility | Ownership |
+| --- | --- | --- |
+| `clone` | Same Scope and services | Same Fiber |
+| `fork` | Parent Scope | New Fiber owns its registrations |
+| `extend` | Fresh empty Scope | New Fiber owns its registrations |
+| `join` | Receiver Scope stores weak references to source registrations | Cleanup stays with the original Fiber |
 
-Full API on [docs.rs](https://docs.rs/veynu).
+Importing the same registration twice has no effect. If a name maps to a different active registration, the whole `join` fails and the receiver stays unchanged. Services added to the source scope later need another import. Once the original registration is disposed, every scope that imported it loses access to the service.
 
-## Lifecycle
+If `dispose` returns `FiberBusy`, retry after the running cleanup finishes.
 
-| Rule | Behavior |
-| --- | --- |
-| Cleanup order | Effects run in **reverse** registration order (LIFO). |
-| Parent and child | Disposing a parent disposes its forked children. |
-| Setup failure | The child context is disposed, so everything `setup` registered is rolled back. |
-| Effect on a closed context | The cleanup runs immediately and `effect()` returns `Error::Closed`. |
-| `dispose()` on `root()` | Disposes the entire tree, since it targets the root fiber. |
-| Repeated `dispose()` | A no-op once the fiber is not `Active`; a concurrent second call does not wait for the first to finish. |
+## Contributing
 
-`Error` variants: `Closed` / `Duplicate` / `Missing` / `Setup`.
-
-## Design
-
-- **No executor.** veynu never spawns or calls `block_on`; the host drives every async call. Short `parking_lot::Mutex` critical sections may block briefly.
-- **No scheduling.** Start, stop, restart, ordering, and retries are host policies — see [`examples/app.rs`](examples/app.rs).
-- **No cleanup in `Drop`.** Disposal is always explicit and async. `Context`, `Effect`, `Disposable`, `Error`, and plugin values are `Send + Sync`; setup and disposal futures are `Send`.
-
-## Example
-
-See [`examples/app.rs`](examples/app.rs) for a small host that drives mounting and shutdown itself.
-
-```console
-$ cargo run --example app
-config started
-db started
-db closed
-db stopped
-db started
-mail failed: plugin `mail` requires missing service `smtp`
-db closed
-```
+Bug reports are welcome through [GitHub Issues](https://github.com/veynu/veynu/issues).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Released under the [MIT License](LICENSE).

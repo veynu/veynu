@@ -5,15 +5,19 @@ edition = "2024"
 rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/veynu/veynu"
-description = "A runtime-free plugin and service container for Rust."
+description = "A lightweight, thread-safe Rust library for scope isolation and resource lifecycle management, independent of any async runtime."
 readme = "README.md"
 
 [dependencies]
-async-trait = { version = "0.1.92" }
-smol_str = { version = "0.3.7" }
 miette = { version = "7.6.0", default-features = false, features = ["derive"] }
 parking_lot = "0.13.0"
-thiserror = { version = "2.0.21" }
+smol_str = { version = "0.3.7" }
+thiserror = "2.0.21"
+trexa = "0.2.0"
 
 [dev-dependencies]
-futures = "0.3"
+criterion = { version = "0.8.2", default-features = false }
+
+[[bench]]
+name = "veynu"
+harness = false

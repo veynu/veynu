@@ -1,71 +1,129 @@
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
+use trexa::{FastList, Key};
 
-use crate::effect::{Disposable, Effect};
+use crate::Error;
+use crate::Result;
+use crate::effect::{Cleanup, Effect};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FiberState {
+pub(crate) enum Resource {
+    Fiber(Arc<Fiber>),
+    Effect(Option<Effect>),
+}
+
+#[derive(Default)]
+pub(crate) enum State {
+    #[default]
     Active,
     Disposing,
     Disposed,
 }
 
-struct FiberInner {
-    state: Mutex<State>,
+impl State {
+    #[inline]
+    pub const fn is_active(&self) -> bool {
+        matches!(self, Self::Active)
+    }
+    #[inline]
+    pub const fn is_disposed(&self) -> bool {
+        matches!(self, Self::Disposed)
+    }
 }
 
-struct State {
-    state: FiberState,
-    effects: Vec<Disposable>,
+struct Parent {
+    fiber: Weak<Fiber>,
+    key: Key,
 }
 
-#[derive(Clone)]
+#[derive(Default)]
+pub(crate) struct Inner {
+    pub(crate) state: State,
+    parent: Option<Parent>,
+    pub(crate) resources: FastList<Resource>,
+}
+
+#[derive(Default)]
 pub(crate) struct Fiber {
-    inner: Arc<FiberInner>,
+    inner: Mutex<Inner>,
 }
 
 impl Fiber {
+    #[inline]
     pub(crate) fn new() -> Self {
-        Self {
-            inner: Arc::new(FiberInner {
-                state: Mutex::new(State {
-                    state: FiberState::Active,
-                    effects: Vec::new(),
-                }),
-            }),
-        }
+        Self::default()
     }
 
-    pub(crate) fn state(&self) -> FiberState {
-        self.inner.state.lock().state
+    #[inline]
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock()
     }
 
-    pub(crate) fn effect(&self, effect: Effect) -> std::result::Result<Disposable, Effect> {
-        let mut state = self.inner.state.lock();
-        if state.state != FiberState::Active {
-            return Err(effect);
+    pub(crate) fn child(self: &Arc<Self>) -> Result<Arc<Self>> {
+        let child = Arc::new(Self::new());
+        let mut parent = self.inner.lock();
+        if !parent.state.is_active() {
+            return Err(Error::FiberDisposed);
         }
 
-        let disposable = Disposable::new(effect);
-        state.effects.push(disposable.clone());
-        Ok(disposable)
+        parent.resources.reserve(1);
+        let key = parent
+            .resources
+            .push_back(Resource::Fiber(Arc::clone(&child)));
+
+        {
+            let mut child_inner = child.inner.lock();
+            child_inner.parent = Some(Parent {
+                fiber: Arc::downgrade(self),
+                key,
+            });
+        }
+
+        drop(parent);
+        Ok(child)
     }
 
-    pub(crate) async fn dispose(&self) {
-        let effects = {
-            let mut state = self.inner.state.lock();
-            if state.state != FiberState::Active {
-                return;
+    pub(crate) fn dispose(&self) -> Result<()> {
+        let mut inner = self.inner.lock();
+        if inner.state.is_disposed() {
+            return Ok(());
+        }
+        inner.state = State::Disposing;
+
+        while let Some(key) = inner.resources.back_key() {
+            match &mut inner.resources[key] {
+                Resource::Effect(slot) => {
+                    let effect = slot.take().ok_or(Error::FiberBusy)?;
+                    Cleanup {
+                        inner: &mut inner,
+                        key,
+                    }
+                    .invoke(effect);
+                }
+                Resource::Fiber(child) => {
+                    let child = Arc::clone(child);
+                    drop(inner);
+                    child.dispose()?;
+                    inner = self.inner.lock();
+                }
             }
-            state.state = FiberState::Disposing;
-            std::mem::take(&mut state.effects)
-        };
-
-        for effect in effects.into_iter().rev() {
-            effect.dispose().await;
         }
 
-        self.inner.state.lock().state = FiberState::Disposed;
+        let parent = inner
+            .parent
+            .as_ref()
+            .and_then(|parent| parent.fiber.upgrade().map(|fiber| (parent.key, fiber)));
+        if let Some((key, parent_fiber)) = parent {
+            drop(inner);
+
+            let removed = parent_fiber.lock().resources.remove(key);
+            drop(removed);
+            drop(parent_fiber);
+
+            inner = self.inner.lock();
+        }
+        inner.parent = None;
+        inner.state = State::Disposed;
+        Ok(())
     }
 }
