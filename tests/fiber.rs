@@ -6,8 +6,7 @@ use std::{
     },
 };
 
-use smol_str::SmolStr;
-use veynu::{Context, Error, Service};
+use veynu::{Context, Error, Service, SmolStr};
 
 struct Token {
     value: u32,

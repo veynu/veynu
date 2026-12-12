@@ -19,8 +19,7 @@
 ```rust
 use std::{error::Error, sync::Arc};
 
-use smol_str::SmolStr;
-use veynu::{Context, Service};
+use veynu::{Context, Service, SmolStr};
 
 struct Config;
 

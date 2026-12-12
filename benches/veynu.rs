@@ -1,8 +1,7 @@
 use std::{hint::black_box, sync::Arc};
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
-use smol_str::SmolStr;
-use veynu::{Context, Disposable, Service};
+use veynu::{Context, Disposable, Service, SmolStr};
 
 struct Svc;
 

@@ -25,4 +25,6 @@ mod scope;
 mod service;
 pub use service::Service;
 
+pub use smol_str::SmolStr;
+
 pub type Result<T> = std::result::Result<T, Error>;

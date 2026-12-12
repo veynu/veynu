@@ -8,8 +8,7 @@ use std::{
     time::Duration,
 };
 
-use smol_str::SmolStr;
-use veynu::{Context, Error, Service};
+use veynu::{Context, Error, Service, SmolStr};
 
 struct Alpha {
     value: u32,

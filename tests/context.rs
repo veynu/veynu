@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
-use smol_str::SmolStr;
-use veynu::{Context, Disposable, Error, Service};
+use veynu::{Context, Disposable, Error, Service, SmolStr};
 
 struct Config(pub u32);
 
