@@ -1,22 +1,62 @@
+use std::fmt;
 use std::sync::{Arc, Weak};
 
-use parking_lot::RwLock;
 use smol_str::SmolStr;
+use trexa::Key;
 
 use crate::effect::{Disposable, Effect};
 use crate::fiber::{Fiber, Resource};
-use crate::scope::{Entry, Scope, State};
-use crate::{Error, Result, Service};
+use crate::scope::{Entry, EntryState, Scope};
+use crate::{Error, Result, Service, State};
 
 /// A handle to a scope and its resource lifetime.
 ///
 /// Clones share one scope and one fiber, so every handle observes the same
 /// services and disposal state. The type is `Send + Sync` and works on any
-/// thread without a runtime.
+/// thread without a runtime. Dropping a handle does not invoke cleanup
+/// callbacks. Call [`Self::dispose`] to run them.
 #[derive(Clone, Default)]
 pub struct Context {
     pub(crate) scope: Arc<Scope>,
     pub(crate) fiber: Arc<Fiber>,
+}
+
+impl fmt::Debug for Context {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = self.state();
+        f.debug_struct("Context").field("state", &state).finish()
+    }
+}
+
+/// A reference that keeps neither the scope nor the fiber alive.
+///
+/// Capture a `WeakContext` in a callback stored by the same context to avoid
+/// a reference cycle. [`Self::upgrade`] can succeed after disposal if both
+/// the scope and the fiber still exist.
+#[derive(Clone)]
+pub struct WeakContext {
+    scope: Weak<Scope>,
+    fiber: Weak<Fiber>,
+}
+
+impl fmt::Debug for WeakContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = self.upgrade().map(|context| context.state());
+        f.debug_struct("WeakContext")
+            .field("state", &state)
+            .finish()
+    }
+}
+
+impl WeakContext {
+    /// Returns a handle if both halves still exist, even after disposal.
+    #[inline]
+    pub fn upgrade(&self) -> Option<Context> {
+        Some(Context {
+            scope: self.scope.upgrade()?,
+            fiber: self.fiber.upgrade()?,
+        })
+    }
 }
 
 impl Context {
@@ -26,11 +66,38 @@ impl Context {
         Self::default()
     }
 
-    /// Creates a child context that shares this scope, so services visible
-    /// here stay visible there.
+    /// Creates a weak handle suitable for capture in a cleanup callback.
+    #[inline]
+    pub fn downgrade(&self) -> WeakContext {
+        WeakContext {
+            scope: Arc::downgrade(&self.scope),
+            fiber: Arc::downgrade(&self.fiber),
+        }
+    }
+
+    /// Takes a snapshot of the fiber state, which may change concurrently.
+    #[inline]
+    pub fn state(&self) -> State {
+        self.fiber.lock().state
+    }
+
+    /// Returns whether the context currently accepts registrations.
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.state().is_active()
+    }
+
+    /// Returns whether disposal has finished, including child disposal.
+    #[inline]
+    pub fn is_disposed(&self) -> bool {
+        self.state().is_disposed()
+    }
+
+    /// Creates a child lifetime sharing this scope. Registrations made through
+    /// either context are visible to both.
     ///
-    /// Disposing the child does not affect this context. Disposing this
-    /// context disposes the child.
+    /// Disposing the child removes its registrations without disposing
+    /// the parent. Disposing the parent also disposes the child.
     #[inline]
     pub fn fork(&self) -> Result<Self> {
         Ok(Self {
@@ -53,27 +120,23 @@ impl Context {
 
     /// Imports the live services of `source` into this context.
     ///
-    /// The set of names is a snapshot taken now, so later registrations in
-    /// `source` are not picked up. A source entry already present here with
-    /// the same identity is skipped. A live entry of the same name with a
-    /// different identity is a [`Error::DuplicateService`] conflict, an
-    /// inactive one is replaced. Imported services remain tied to their
-    /// source lifetime, so disposing them there also removes them here.
+    /// Later registrations in `source` are not imported. Identical entries
+    /// are skipped and inactive entries can be replaced. If two distinct live
+    /// entries share a name, [`Error::DuplicateService`] aborts the entire import.
     ///
-    /// Returns a clone of this receiver. Joining a context with its own
-    /// scope, or with an empty source, also returns that clone.
+    /// Imports follow the original registration's lifetime. The source fiber
+    /// need not be active. The receiver must be active even for an empty source
+    /// or a shared scope. Returns a clone of the receiver.
     pub fn join(&self, source: &Self) -> Result<Self> {
         if !self.fiber.lock().state.is_active() {
-            return Err(Error::FiberDisposed);
+            return Err(Error::ContextInactive);
         }
         if Arc::ptr_eq(&self.scope, &source.scope) {
             return Ok(self.clone());
         }
 
-        // The source read lock ends before receiver locks so that a join
-        // joining back the other way cannot deadlock. `retained` and the
-        // upgrade results must outlive the guards because dropping an `Arc`
-        // can run the entry cleanup, which takes the same write lock.
+        // Release the source lock before locking the receiver so opposite
+        // joins cannot deadlock.
         let pending: Vec<(SmolStr, Weak<Entry>)> = {
             let services = source.scope.services.read();
             services
@@ -87,12 +150,12 @@ impl Context {
         }
 
         let mut retained: Vec<Arc<Entry>> = Vec::with_capacity(pending.len() * 2);
-        // Retained upgrades must outlive the fiber guard, their drop can
-        // reenter through the cleanup closure under that lock.
+        // Keep upgrades past both guards. Dropping the last entry reference
+        // can run a service destructor that reenters the context.
         {
             let inner = self.fiber.lock();
             if !inner.state.is_active() {
-                return Err(Error::FiberDisposed);
+                return Err(Error::ContextInactive);
             }
 
             let mut services = self.scope.services.write();
@@ -100,7 +163,7 @@ impl Context {
                 let Some(entry) = weak.upgrade() else {
                     return false;
                 };
-                let active = entry.state.read().is_active();
+                let active = entry.state.is_active();
                 retained.push(entry);
                 active
             };
@@ -129,16 +192,16 @@ impl Context {
 
     /// Registers `service` in this scope under its [`Service::name`].
     ///
-    /// A live registration of the same name is a
-    /// [`Error::DuplicateService`] conflict, an inactive one is replaced.
-    /// On success the receiver keeps the registration and the returned
-    /// [`Disposable`] removes it early and runs its cleanup. Providing
-    /// into a disposed or disposing context fails with
-    /// [`Error::FiberDisposed`].
+    /// A live entry with the same name causes [`Error::DuplicateService`].
+    /// An inactive entry can be replaced. Registration fails with
+    /// [`Error::ContextInactive`] once disposal starts.
+    ///
+    /// The context owns the registration. Call [`Disposable::dispose`] to
+    /// remove it early. Existing service handles remain valid.
     pub fn provide<S: Service + ?Sized>(&self, service: Arc<S>) -> Result<Disposable> {
         let name = S::name();
         let entry = Arc::new(Entry {
-            state: RwLock::new(State::Active),
+            state: EntryState::active(),
             value: Box::new(service),
         });
         let weak = Arc::downgrade(&entry);
@@ -149,7 +212,7 @@ impl Context {
                 let scope = scope.upgrade();
                 let mut services = scope.as_ref().map(|scope| scope.services.write());
 
-                *entry.state.write() = State::Inactive;
+                entry.state.deactivate();
 
                 if let Some(services) = services.as_mut()
                     && services
@@ -163,26 +226,26 @@ impl Context {
 
         let previous;
 
-        // `previous` must outlive the fiber and services guards, its drop can
-        // run the replaced entry cleanup through the same locks.
+        // Drop the previous entry outside both locks in case its service
+        // destructor calls back into the context.
         let key = {
             let mut inner = self.fiber.lock();
             if !inner.state.is_active() {
-                return Err(Error::FiberDisposed);
+                return Err(Error::ContextInactive);
             }
 
             let mut services = self.scope.services.write();
             previous = services.get(&name).and_then(Weak::upgrade);
             if previous
                 .as_ref()
-                .is_some_and(|entry| entry.state.read().is_active())
+                .is_some_and(|entry| entry.state.is_active())
             {
                 return Err(Error::DuplicateService(name));
             }
 
             services.reserve(1);
             inner.resources.reserve(1);
-            let key = inner.resources.push_back(Resource::Effect(Some(cleanup)));
+            let key = inner.resources.push_back(Resource::Effect(cleanup));
             services.insert(name, weak);
             key
         };
@@ -192,58 +255,134 @@ impl Context {
 
     /// Returns the live service of type `S` from this scope.
     ///
-    /// Scope visibility follows how the context was created, so a forked
-    /// handle sees the parent scope and an extended one does not. Returns
-    /// `None` for a missing, already disposed, or type-mismatched name.
-    /// This succeeds on a disposed context, it only reads the scope.
+    /// Returns `None` if the name is absent, inactive, or registered with a
+    /// different type. Queries read the scope even after context disposal.
+    /// A concurrent removal can end visibility during lookup. The returned
+    /// `Arc` keeps the service alive independently of its registration.
     pub fn get<S: Service + ?Sized>(&self) -> Option<Arc<S>> {
-        let name = S::name();
-        let weak = {
-            let services = self.scope.services.read();
-            services.get(&name).cloned()
-        }?;
+        self.lookup(&S::name(), Arc::clone)
+    }
 
-        let entry = weak.upgrade()?;
-        let state = entry.state.read();
-        if state.is_inactive() {
+    /// Checks for a live service of type `S` using [`Self::get`] semantics.
+    /// A later lookup may see a different registration or none at all.
+    pub fn has<S: Service + ?Sized>(&self) -> bool {
+        self.lookup::<S, _>(&S::name(), |_| ()).is_some()
+    }
+
+    /// Like [`Self::get`], but returns [`Error::MissingService`] if lookup fails.
+    pub fn require<S: Service + ?Sized>(&self) -> Result<Arc<S>> {
+        let name = S::name();
+        self.lookup(&name, Arc::clone)
+            .ok_or(Error::MissingService { name })
+    }
+
+    fn lookup<S: Service + ?Sized, T>(
+        &self,
+        name: &SmolStr,
+        map: impl FnOnce(&Arc<S>) -> T,
+    ) -> Option<T> {
+        let entry = self.scope.services.read().get(name)?.upgrade()?;
+        if !entry.state.is_active() {
             return None;
         }
-
-        let value = entry.value.downcast_ref::<Arc<S>>()?.clone();
-        drop(state);
-        Some(value)
+        entry.value.downcast_ref::<Arc<S>>().map(map)
     }
 
     /// Registers `effect` as a cleanup run when the context is disposed or
     /// the returned [`Disposable`] is disposed, whichever comes first.
     ///
-    /// Effects run in reverse registration order. Registering into a
-    /// disposed or disposing context fails with
-    /// [`Error::FiberDisposed`].
+    /// Context disposal runs remaining effects in reverse registration order.
+    /// Registration fails with [`Error::ContextInactive`] once disposal starts.
+    /// A cleanup panic propagates and consumes the effect.
     pub fn effect(&self, effect: impl FnOnce() + Send + 'static) -> Result<Disposable> {
         let effect: Effect = Box::new(effect);
+        let key = {
+            let mut inner = self.fiber.lock();
+            if !inner.state.is_active() {
+                return Err(Error::ContextInactive);
+            }
+            inner.resources.reserve(1);
+            inner.resources.push_back(Resource::Effect(effect))
+        };
+        Ok(Disposable::new(Arc::downgrade(&self.fiber), key))
+    }
+
+    /// Reserves a place in disposal order, then calls `setup` with its handle.
+    /// Returns [`Error::ContextInactive`] without calling `setup` if disposal
+    /// has already started.
+    ///
+    /// Cancellation during setup leaves setup running. If cancelled or if
+    /// context disposal starts before commit, the returned cleanup runs
+    /// immediately and the handle is already disposed. Otherwise the cleanup
+    /// is registered like [`Self::effect`].
+    ///
+    /// Panics propagate. A setup panic removes only the reservation. A cleanup
+    /// that panics is never retried.
+    ///
+    /// ```
+    /// let context = veynu::Context::new();
+    /// let handle = context.effect_with(|handle| {
+    ///     handle.dispose().unwrap();
+    ///     || println!("cancelled during setup")
+    /// })?;
+    /// assert!(handle.is_disposed());
+    /// # Ok::<(), veynu::Error>(())
+    /// ```
+    pub fn effect_with<F, D>(&self, setup: F) -> Result<Disposable>
+    where
+        F: FnOnce(Disposable) -> D,
+        D: FnOnce() + Send + 'static,
+    {
+        // Keep the reservation through setup and any immediate cleanup, even
+        // during unwinding. Only a committed effect takes over the slot.
+        struct Pending<'a> {
+            fiber: Option<&'a Fiber>,
+            key: Key,
+        }
+
+        impl Drop for Pending<'_> {
+            fn drop(&mut self) {
+                if let Some(fiber) = self.fiber {
+                    fiber.lock().resources.remove(self.key);
+                }
+            }
+        }
 
         let key = {
             let mut inner = self.fiber.lock();
             if !inner.state.is_active() {
-                return Err(Error::FiberDisposed);
+                return Err(Error::ContextInactive);
             }
             inner.resources.reserve(1);
-            inner.resources.push_back(Resource::Effect(Some(effect)))
+            inner.resources.push_back(Resource::Pending)
         };
-
-        Ok(Disposable::new(Arc::downgrade(&self.fiber), key))
+        let mut pending = Pending {
+            fiber: Some(&self.fiber),
+            key,
+        };
+        let handle = Disposable::new(Arc::downgrade(&self.fiber), key);
+        let cleanup = setup(handle.clone());
+        let mut inner = self.fiber.lock();
+        if inner.state.is_active() && matches!(inner.resources[key], Resource::Pending) {
+            inner.resources[key] = Resource::Effect(Box::new(cleanup));
+            pending.fiber = None;
+            return Ok(handle);
+        }
+        inner.resources[key] = Resource::Cancelled;
+        drop(inner);
+        cleanup();
+        Ok(handle)
     }
 
     /// Disposes the context and every child lifetime it opened.
     ///
-    /// Cleanups run in reverse registration order. Disposing twice is a
-    /// no-op. While a cleanup is running, other [`Disposable`] handles of
-    /// this context report [`Error::FiberBusy`] and a re-entrant
-    /// `dispose` reports it too, retry after the cleanup finishes. An
-    /// effect that panicked mid-run is consumed and does not run again.
-    /// Calls on an already disposed context fail with
-    /// [`Error::FiberDisposed`].
+    /// Success guarantees that all setup and cleanup callbacks here and in
+    /// descendants have ended. Repeated disposal after success is a no-op.
+    /// Disposal proceeds in reverse registration order and stops at unfinished
+    /// setup or cleanup with [`Error::DisposalBusy`]. Reaching pending setup
+    /// cancels its registration. A cleanup panic propagates and consumes that
+    /// cleanup. In either case the context stays in [`State::Disposing`] and
+    /// rejects registrations. Retry disposal after the callback ends.
     #[inline]
     pub fn dispose(&self) -> Result<()> {
         self.fiber.dispose()

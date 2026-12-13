@@ -1,4 +1,4 @@
-use std::{hint::black_box, sync::Arc};
+use std::{hint::black_box, sync::Arc, thread};
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use veynu::{Context, Disposable, Service, SmolStr};
@@ -17,6 +17,29 @@ fn context_benches(c: &mut Criterion) {
     let fixture = Context::new();
     fixture.provide(Arc::new(Svc)).expect("provide");
     group.bench_function("clone", |b| b.iter(|| black_box(fixture.clone())));
+    group.bench_function("downgrade", |b| b.iter(|| black_box(fixture.downgrade())));
+    let weak = fixture.downgrade();
+    group.bench_function("upgrade", |b| b.iter(|| black_box(weak.upgrade())));
+    group.bench_function("is_disposed", |b| {
+        b.iter(|| black_box(fixture.is_disposed()))
+    });
+    group.bench_function("dispose_tree", |b| {
+        b.iter_batched_ref(
+            || {
+                let root = Context::new();
+                for _ in 0..8 {
+                    let child = root.fork().expect("fork");
+                    for _ in 0..4 {
+                        let leaf = child.fork().expect("fork");
+                        leaf.effect(|| {}).expect("effect");
+                    }
+                }
+                root
+            },
+            |root| root.dispose().expect("dispose"),
+            BatchSize::LargeInput,
+        );
+    });
     group.bench_function("fork", |b| {
         b.iter_batched_ref(
             Context::new,
@@ -52,6 +75,30 @@ fn service_benches(c: &mut Criterion) {
     group.bench_function("get_miss", |b| {
         b.iter(|| black_box(miss.get::<Svc>().is_some()));
     });
+    group.bench_function("has_hit", |b| b.iter(|| black_box(hit.has::<Svc>())));
+    group.bench_function("has_miss", |b| b.iter(|| black_box(miss.has::<Svc>())));
+    group.bench_function("require_hit", |b| {
+        b.iter(|| black_box(hit.require::<Svc>()))
+    });
+    group.bench_function("require_miss", |b| {
+        b.iter(|| black_box(miss.require::<Svc>()))
+    });
+    const WORKERS: u64 = 4;
+    const READS: u64 = 16_384;
+    group.throughput(Throughput::Elements(WORKERS * READS));
+    group.bench_function("concurrent_get", |b| {
+        b.iter(|| {
+            thread::scope(|scope| {
+                for _ in 0..WORKERS {
+                    scope.spawn(|| {
+                        for _ in 0..READS {
+                            black_box(hit.get::<Svc>().is_some());
+                        }
+                    });
+                }
+            });
+        });
+    });
     group.finish();
 }
 
@@ -82,6 +129,26 @@ fn effect_benches(c: &mut Criterion) {
             let disposable = ctx.effect(|| {}).expect("effect");
             disposable.dispose().expect("dispose");
         });
+    });
+    group.bench_function("effect_with", |b| {
+        b.iter(|| {
+            let disposable = ctx.effect_with(|_| || {}).expect("effect_with");
+            disposable.dispose().expect("dispose");
+        });
+    });
+    group.bench_function("early_self_cancel", |b| {
+        b.iter(|| {
+            ctx.effect_with(|handle| {
+                handle.dispose().expect("dispose");
+                || {}
+            })
+            .expect("effect_with")
+        });
+    });
+    group.bench_function("is_disposed", |b| {
+        let disposable = ctx.effect(|| {}).expect("effect");
+        b.iter(|| black_box(disposable.is_disposed()));
+        disposable.dispose().expect("dispose");
     });
     group.throughput(Throughput::Elements(1024));
     group.bench_function("batch", |b| {

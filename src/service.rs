@@ -9,5 +9,6 @@ use smol_str::SmolStr;
 /// types and, independently, for object-safe trait objects such as
 /// `dyn Clock`.
 pub trait Service: Any + Send + Sync + 'static {
+    /// Returns the stable name used for registration and lookup in a scope.
     fn name() -> SmolStr;
 }

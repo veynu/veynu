@@ -1,6 +1,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Weak;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::RwLock;
 use smol_str::SmolStr;
@@ -11,23 +12,29 @@ pub(crate) struct Scope {
 }
 
 pub(crate) struct Entry {
-    pub(crate) state: RwLock<State>,
+    pub(crate) state: EntryState,
     pub(crate) value: Box<dyn Any + Send + Sync>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum State {
-    Active,
-    Inactive,
-}
+// Joined scopes share this one-way transition. An Arc can keep an entry
+// alive after deactivation has ended its visibility.
+pub(crate) struct EntryState(AtomicBool);
 
-impl State {
+impl EntryState {
     #[inline]
-    pub const fn is_active(&self) -> bool {
-        matches!(self, Self::Active)
+    pub(crate) const fn active() -> Self {
+        Self(AtomicBool::new(true))
     }
+
     #[inline]
-    pub const fn is_inactive(&self) -> bool {
-        matches!(self, Self::Inactive)
+    pub(crate) fn is_active(&self) -> bool {
+        // An acquire that observes false synchronizes with the release below
+        // and sees preceding writes. A racing load may still read true.
+        self.0.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(crate) fn deactivate(&self) {
+        self.0.store(false, Ordering::Release);
     }
 }

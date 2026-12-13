@@ -119,3 +119,49 @@ fn join_conflict_is_all_or_none() {
     assert!(receiver.get::<Marker>().is_none());
     assert!(source.get::<Marker>().is_some());
 }
+
+#[test]
+fn weak_context_tracks_ownership_across_disposal() {
+    let ctx = Context::new();
+    let weak = ctx.downgrade();
+    assert!(weak.upgrade().unwrap() == ctx);
+    assert!(ctx.is_active());
+    ctx.dispose().unwrap();
+    assert!(!ctx.is_active());
+    assert!(weak.upgrade().unwrap().is_disposed());
+    drop(ctx);
+    assert!(weak.upgrade().is_none());
+    assert!(!format!("{weak:?}").is_empty());
+}
+
+#[test]
+fn typed_lookups_check_type_and_joined_entry_liveness() {
+    struct OtherConfig;
+    impl Service for OtherConfig {
+        fn name() -> SmolStr {
+            Config::name()
+        }
+    }
+
+    fn missing<S: Service>(ctx: &Context) {
+        assert!(ctx.get::<S>().is_none());
+        assert!(!ctx.has::<S>());
+        assert!(
+            matches!(ctx.require::<S>(), Err(Error::MissingService { name }) if name == Config::name())
+        );
+    }
+
+    let source = Context::new();
+    let handle = source.provide(Arc::new(Config(7))).unwrap();
+    let joined = Context::new().join(&source).unwrap();
+    for ctx in [&source, &joined] {
+        assert!(ctx.has::<Config>());
+        assert_eq!(ctx.require::<Config>().unwrap().0, 7);
+        missing::<OtherConfig>(ctx);
+    }
+    handle.dispose().unwrap();
+    for ctx in [&source, &joined] {
+        missing::<Config>(ctx);
+        missing::<OtherConfig>(ctx);
+    }
+}

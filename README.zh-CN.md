@@ -51,10 +51,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 - 使用 `extend` 隔离服务，通过 `join` 显式导入
 - fork 与 extend 出的子级可单独 dispose，剩余子级由父级清理
-- 对具体服务与 `Arc<dyn Trait>` 的类型化访问
-- `Disposable` 句柄支持显式注销
-- 通过显式 dispose 实现分层 LIFO 清理
+- `has` 检查服务是否可用，`get` 返回 `Option`，`require` 在找不到服务时返回 `Error::MissingService`。三者均支持具体服务与 `Arc<dyn Trait>`。
+- `downgrade` 创建 `WeakContext`。只要 Scope 和 Fiber 都还存活，`upgrade` 就能成功，即使上下文已释放。
+- `Context::state` 返回当前状态快照，取值为 `Active`、`Disposing` 或 `Disposed`。`Context::is_active` 仅在状态为 `Active` 时返回 `true`，`Context::is_disposed` 仅在状态为 `Disposed` 时返回 `true`。
 - 线程安全的 context，操作全部同步
+- `thiserror` 错误始终可用。`miette` 诊断默认关闭，在 `veynu` 依赖中添加 `features = ["miette"]` 即可启用。
 
 ### 作用域
 
@@ -65,9 +66,19 @@ fn main() -> Result<(), Box<dyn Error>> {
 | `extend` | 全新空 Scope | 新 Fiber 拥有自己的注册 |
 | `join` | 接收方 Scope 保存来源注册的弱引用 | 清理仍由原 Fiber 负责 |
 
-重复导入同一注册没有副作用。若同名服务对应不同的有效注册，整个 `join` 都会失败，接收方保持原样。来源作用域后续新增的服务需要再次导入。原注册注销后，所有导入它的作用域都无法再获取该服务。
+重复导入同一注册没有副作用。若同名服务对应不同的有效注册，整个 `join` 都会失败，接收方保持原样。来源作用域后续新增的服务需要再次导入。查询与注销同时进行时，如果查询检查到条目仍处于活跃状态，就仍可能返回 `Arc`。注销完成后，原作用域和所有导入该条目的作用域都无法再查到该条目。已获取的 `Arc` 仍然有效。
 
-`dispose` 返回 `FiberBusy` 时，等正在执行的清理结束后重试。
+显式调用 `Context::dispose` 会按注册顺序的逆序清理资源。丢弃 `Context` 不会执行清理回调。释放后仍可通过 Scope 查询其他 Fiber 拥有的服务。只要 Scope 和 Fiber 都还存活，`WeakContext` 仍可升级。
+
+`effect` 直接注册清理函数。`effect_with` 先预留位置，再将 `Disposable` 传给初始化函数。丢弃 `Disposable` 不会撤销注册。显式调用 `Disposable::dispose` 可取消尚未提交的预留，或执行已提交注册的清理函数。
+
+调用 `Disposable::dispose` 或 `Context::dispose` 都可以取消预留，无需等待初始化结束。若预留已取消或上下文已开始释放，`effect_with` 会在初始化返回后立即执行一次清理函数，并返回已失效的句柄。初始化时的 panic 会继续传播，回滚范围仅限本次预留，初始化期间的其他注册仍然独立。
+
+注册取消、移除或所属 Fiber 销毁后，`Disposable::is_disposed` 返回 `true`。即使上下文正在释放，重复取消也会成功。已提交的清理函数执行期间，对应的注册仍未移除，`is_disposed` 返回 `false`。这并不保证资源仍可使用。
+
+只有当前上下文及其所有后代的初始化和清理回调都已结束，`Context::dispose` 才会成功，上下文才会进入 `Disposed` 状态。除非注册的清理函数主动等待，否则释放操作不会等待外部回调或后台任务结束。
+
+遇到尚未结束的初始化或清理时，即使注册已取消，释放操作也会立即返回 `DisposalBusy`，不会继续清理更早的注册。上下文保持 `Disposing` 状态并拒绝新注册。回调结束后需重新调用 `Context::dispose`。发生 panic 的清理回调不会再次执行。
 
 ## 参与贡献
 

@@ -51,10 +51,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 - Isolate services with `extend` and import them explicitly with `join`
 - Forked and extended children dispose separately, the parent cleans up the rest
-- Typed access to concrete services and `Arc<dyn Trait>`
-- `Disposable` handles for explicit unregistration
-- Hierarchical LIFO cleanup through explicit disposal
+- `has` checks for a live service, `get` returns an option, and `require` returns `Error::MissingService` on a miss. All support concrete services and `Arc<dyn Trait>`.
+- `downgrade` creates a `WeakContext`. `upgrade` succeeds while both Scope and Fiber live, even after disposal.
+- `Context::state` snapshots `Active`, `Disposing`, or `Disposed`. `Context::is_active` is true only for `Active`, and `Context::is_disposed` is true only for `Disposed`.
 - Thread-safe contexts with synchronous operations
+- `thiserror` errors are always available. `miette` diagnostics are off by default. Add `features = ["miette"]` to the `veynu` dependency to enable them.
 
 ### Scopes
 
@@ -65,9 +66,19 @@ fn main() -> Result<(), Box<dyn Error>> {
 | `extend` | Fresh empty Scope | New Fiber owns its registrations |
 | `join` | Receiver Scope stores weak references to source registrations | Cleanup stays with the original Fiber |
 
-Importing the same registration twice has no effect. If a name maps to a different active registration, the whole `join` fails and the receiver stays unchanged. Services added to the source scope later need another import. Once the original registration is disposed, every scope that imported it loses access to the service.
+Importing the same registration twice has no effect. If a name maps to a different active registration, the whole `join` fails and the receiver stays unchanged. Services added to the source scope later need another import. A lookup that overlaps unregistration may still return an `Arc` if it finds the entry active. Once unregistration completes, subsequent lookups in the original scope and all importing scopes miss that entry. Previously acquired `Arc`s remain valid.
 
-If `dispose` returns `FiberBusy`, retry after the running cleanup finishes.
+Call `Context::dispose` explicitly to run cleanups in reverse registration order. Dropping a `Context` runs no cleanup callbacks. After disposal, the Scope still allows lookups of services owned by other Fibers. A `WeakContext` can still upgrade while both the Scope and Fiber live.
+
+`effect` registers a cleanup directly. `effect_with` reserves its place before calling setup with a `Disposable`. Dropping a `Disposable` leaves the registration in place. Call `Disposable::dispose` to cancel a pending reservation or run a committed effect’s cleanup.
+
+Both `Disposable::dispose` and `Context::dispose` can cancel a reservation without waiting for setup. If cancellation or context teardown wins, `effect_with` runs the returned cleanup immediately, exactly once, and returns a spent handle. A setup panic propagates and rolls back only the reservation. Registrations made inside setup remain independent.
+
+`Disposable::is_disposed` becomes `true` on cancellation, removal, or Fiber expiry. Repeated cancellation succeeds even during teardown. While a committed effect’s cleanup is running, the effect still counts as registered and `is_disposed` returns `false`. This does not guarantee that the resource is still usable.
+
+`Context::dispose` succeeds and the context reaches `Disposed` only after all setup and cleanup callbacks in the context and its descendants have ended. Disposal does not wait for external callbacks or background tasks unless the registered cleanup waits for them.
+
+If setup or cleanup is still running, even for a cancelled registration, disposal stops before earlier registrations and returns `DisposalBusy` without waiting. The context stays `Disposing` and rejects registrations. Retry `Context::dispose` after the callback ends. A panicking cleanup is consumed and skipped on retry.
 
 ## Contributing
 

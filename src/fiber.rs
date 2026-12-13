@@ -9,22 +9,31 @@ use crate::effect::{Cleanup, Effect};
 
 pub(crate) enum Resource {
     Fiber(Arc<Fiber>),
-    Effect(Option<Effect>),
+    Pending,
+    Cancelled,
+    Effect(Effect),
+    Disposing,
 }
 
-#[derive(Default)]
-pub(crate) enum State {
+/// A snapshot of a context’s lifecycle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// The context accepts registrations and new children.
     #[default]
     Active,
+    /// Disposal has started and may need to be retried.
     Disposing,
+    /// Disposal has finished for this context and its descendants.
     Disposed,
 }
 
 impl State {
+    /// Returns whether this state is [`Self::Active`].
     #[inline]
     pub const fn is_active(&self) -> bool {
         matches!(self, Self::Active)
     }
+    /// Returns whether this state is [`Self::Disposed`].
     #[inline]
     pub const fn is_disposed(&self) -> bool {
         matches!(self, Self::Disposed)
@@ -63,7 +72,7 @@ impl Fiber {
         let child = Arc::new(Self::new());
         let mut parent = self.inner.lock();
         if !parent.state.is_active() {
-            return Err(Error::FiberDisposed);
+            return Err(Error::ContextInactive);
         }
 
         parent.resources.reserve(1);
@@ -92,13 +101,17 @@ impl Fiber {
 
         while let Some(key) = inner.resources.back_key() {
             match &mut inner.resources[key] {
-                Resource::Effect(slot) => {
-                    let effect = slot.take().ok_or(Error::FiberBusy)?;
+                slot @ Resource::Pending => {
+                    *slot = Resource::Cancelled;
+                    return Err(Error::DisposalBusy);
+                }
+                Resource::Cancelled | Resource::Disposing => return Err(Error::DisposalBusy),
+                Resource::Effect(_) => {
                     Cleanup {
                         inner: &mut inner,
                         key,
                     }
-                    .invoke(effect);
+                    .invoke();
                 }
                 Resource::Fiber(child) => {
                     let child = Arc::clone(child);
@@ -114,13 +127,22 @@ impl Fiber {
             .as_ref()
             .and_then(|parent| parent.fiber.upgrade().map(|fiber| (parent.key, fiber)));
         if let Some((key, parent_fiber)) = parent {
+            // Lock parent before child as in child creation. Another disposer
+            // may finish detaching the child while its lock is released.
             drop(inner);
 
-            let removed = parent_fiber.lock().resources.remove(key);
+            let mut parent_inner = parent_fiber.lock();
+            let mut inner = self.inner.lock();
+            if inner.state.is_disposed() {
+                return Ok(());
+            }
+            inner.parent = None;
+            inner.state = State::Disposed;
+            let removed = parent_inner.resources.remove(key);
+            drop(inner);
+            drop(parent_inner);
             drop(removed);
-            drop(parent_fiber);
-
-            inner = self.inner.lock();
+            return Ok(());
         }
         inner.parent = None;
         inner.state = State::Disposed;

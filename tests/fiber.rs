@@ -42,7 +42,7 @@ fn dispose_runs_effects_and_children_lifo() {
         *log.lock().unwrap(),
         vec!["root-last", "grandchild", "child", "root-first"]
     );
-    assert!(matches!(root.effect(|| {}), Err(Error::FiberDisposed)));
+    assert!(matches!(root.effect(|| {}), Err(Error::ContextInactive)));
 }
 
 #[test]
@@ -147,12 +147,55 @@ fn dropping_context_runs_nothing_and_disposed_rejects_registration() {
 
     let ctx = Context::new();
     ctx.dispose().unwrap();
-    assert!(matches!(ctx.effect(|| {}), Err(Error::FiberDisposed)));
+    assert!(matches!(ctx.effect(|| {}), Err(Error::ContextInactive)));
     assert!(matches!(
         ctx.provide(Arc::new(Token { value: 1 })),
-        Err(Error::FiberDisposed)
+        Err(Error::ContextInactive)
     ));
-    assert!(matches!(ctx.fork(), Err(Error::FiberDisposed)));
-    assert!(matches!(ctx.extend(), Err(Error::FiberDisposed)));
+    assert!(matches!(ctx.fork(), Err(Error::ContextInactive)));
+    assert!(matches!(ctx.extend(), Err(Error::ContextInactive)));
     ctx.dispose().unwrap();
+}
+
+#[test]
+fn self_cancel_runs_cleanup_once_before_effect_with_returns() {
+    let ctx = Context::new();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let handle = ctx
+        .effect_with(|handle| {
+            assert!(!handle.is_disposed());
+            handle.dispose().unwrap();
+            assert!(handle.is_disposed());
+            handle.dispose().unwrap();
+            push(&log, "immediate")
+        })
+        .unwrap();
+    assert!(handle.is_disposed());
+    assert_eq!(*log.lock().unwrap(), ["immediate"]);
+    handle.dispose().unwrap();
+    ctx.dispose().unwrap();
+    assert_eq!(*log.lock().unwrap(), ["immediate"]);
+}
+
+#[test]
+fn setup_panic_leaves_escaped_handle_inert_after_slot_reuse() {
+    let ctx = Context::new();
+    let mut escaped = None;
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        ctx.effect_with(|handle| -> fn() {
+            escaped = Some(handle);
+            panic!("setup failed");
+        })
+    }));
+    assert!(result.is_err());
+    let stale = escaped.unwrap();
+    assert!(stale.is_disposed());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let live = ctx.effect_with(|_| push(&log, "live")).unwrap();
+    stale.dispose().unwrap();
+    assert!(!live.is_disposed());
+    assert!(log.lock().unwrap().is_empty());
+    ctx.dispose().unwrap();
+    assert!(live.is_disposed());
+    assert_eq!(*log.lock().unwrap(), ["live"]);
 }

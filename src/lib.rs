@@ -1,30 +1,39 @@
 //! Lightweight isolation and lifetime management for synchronous,
 //! thread-safe use, independent of any async runtime.
 //!
-//! Every [`Context`] combines two halves. A scope holds services by name and
-//! is shared visibility, so cloning a context yields another handle to the
-//! same services. A fiber owns registrations and child lifetimes.
+//! Every [`Context`] combines a scope that indexes services by name and a
+//! fiber that owns registrations and child lifetimes. Clones share both.
+//! Dropping a handle does not run effects. Call [`Context::dispose`] explicitly.
 //! [`Context::fork`] opens a child lifetime sharing the current scope,
 //! [`Context::extend`] opens one with a fresh scope, and [`Context::join`]
-//! imports the live services of another context. Disposal is explicit and
-//! runs cleanups in reverse registration order, children before parents.
+//! imports the live services of another context. [`WeakContext::upgrade`]
+//! succeeds while both halves live, even after disposal. [`Context::state`]
+//! snapshots the fiber state. [`Context::is_disposed`] tests for [`State::Disposed`].
 //!
-//! [`Context::provide`] and [`Context::effect`] register resources and
-//! return a [`Disposable`]. [`Context::get`] resolves a [`Service`] by type.
-//! [`Context::dispose`] tears the context down. Errors surface as [`Error`]
-//! through [`Result`].
+//! [`Context::provide`] registers a [`Service`]. [`Context::has`], [`Context::get`]
+//! and [`Context::require`] check or resolve it by type. [`Context::dispose`]
+//! cleans up registrations in reverse order. [`Context::effect`] registers a
+//! cleanup directly. [`Context::effect_with`] reserves its place before setup
+//! and passes setup a [`Disposable`]. Cancellation leaves setup running and
+//! runs its cleanup once when setup returns. A setup panic rolls back only
+//! the reservation. Disposal stops at unfinished setup or cleanup, including
+//! cancelled registrations, with [`Error::DisposalBusy`]. Retry after the callback
+//! ends. Successful disposal and [`State::Disposed`] guarantee all setup and
+//! cleanup callbacks in the context and its descendants have ended.
 
 mod context;
-pub use context::Context;
+pub use context::{Context, WeakContext};
 mod effect;
 pub use effect::{Disposable, Effect};
 mod error;
 pub use error::Error;
 mod fiber;
+pub use fiber::State;
 mod scope;
 mod service;
 pub use service::Service;
 
 pub use smol_str::SmolStr;
 
+/// The result of a fallible context or registration operation.
 pub type Result<T> = std::result::Result<T, Error>;
