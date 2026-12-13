@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.3.0]
+
+### New Features
+
+- [`56b7227`](https://github.com/veynu/veynu/commit/56b72270b5a2d51901d75bb0ce8934067dc76535) `Context::effect_with` gives setup its own `Disposable`. If cancelled during setup, the effect runs its cleanup as soon as setup returns.
+- [`56b7227`](https://github.com/veynu/veynu/commit/56b72270b5a2d51901d75bb0ce8934067dc76535) Read the current `State` with `Context::state` or check `Context::is_active`, `Context::is_disposed`, and `Disposable::is_disposed`. Use `Context::downgrade` and `WeakContext::upgrade` to avoid reference cycles. `Debug` now shows lifecycle information for `Context`, `WeakContext`, and `Disposable`.
+- [`56b7227`](https://github.com/veynu/veynu/commit/56b72270b5a2d51901d75bb0ce8934067dc76535) Check service availability with `Context::has`. `Context::require` returns `Error::MissingService` when no live registration matches the requested name and type.
+
+### Enhancements
+
+- [`56b7227`](https://github.com/veynu/veynu/commit/56b72270b5a2d51901d75bb0ce8934067dc76535) `Context::dispose` returns `Error::DisposalBusy` when it encounters unfinished setup or cleanup, even for cancelled registrations. Retry after the callback ends. Success guarantees that all setup and cleanup callbacks in the context and its descendants have finished.
+
+### Performance Improvements
+
+- [`56b7227`](https://github.com/veynu/veynu/commit/56b72270b5a2d51901d75bb0ce8934067dc76535) Service lookups now check atomic activity flags, avoiding a read lock on each service entry.
+
+### Breaking Changes
+
+- [`56b7227`](https://github.com/veynu/veynu/commit/56b72270b5a2d51901d75bb0ce8934067dc76535) Replace `Error::FiberDisposed` with `Error::ContextInactive` and `Error::FiberBusy` with `Error::DisposalBusy`. Update diagnostic codes from `veynu::fiber_disposed` to `veynu::context_inactive` and from `veynu::fiber_busy` to `veynu::disposal_busy`. Enable the `miette` feature to keep diagnostics, now off by default. `thiserror` errors remain available, and `Error` now implements `Clone`, `PartialEq`, and `Eq`.
+
 ## [0.2.0]
 
 ### What's Changed
