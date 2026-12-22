@@ -28,9 +28,9 @@ fn dispose_runs_effects_and_children_lifo() {
     let log = Arc::new(Mutex::new(Vec::new()));
     let root = Context::new();
     root.effect(push(&log, "root-first")).unwrap();
-    let child = root.fork().unwrap();
+    let child = root.child().unwrap();
     child.effect(push(&log, "child")).unwrap();
-    let grandchild = child.fork().unwrap();
+    let grandchild = child.child().unwrap();
     grandchild.effect(push(&log, "grandchild")).unwrap();
     root.effect(push(&log, "root-last")).unwrap();
 
@@ -50,18 +50,18 @@ fn child_dispose_detaches_and_parent_stays_usable() {
     let log = Arc::new(Mutex::new(Vec::new()));
     let parent = Context::new();
     parent.effect(push(&log, "parent")).unwrap();
-    let child = parent.fork().unwrap();
+    let child = parent.child().unwrap();
     child.effect(push(&log, "child")).unwrap();
 
     child.dispose().unwrap();
     assert_eq!(*log.lock().unwrap(), vec!["child"]);
 
     parent.provide(Arc::new(Token { value: 1 })).unwrap();
-    assert_eq!(parent.get::<Token>().unwrap().value, 1);
+    assert_eq!(parent.get::<Token>().unwrap().unwrap().value, 1);
 
     parent.dispose().unwrap();
     assert_eq!(*log.lock().unwrap(), vec!["child", "parent"]);
-    assert!(parent.get::<Token>().is_none());
+    assert!(parent.get::<Token>().unwrap().is_none());
 }
 
 #[test]
@@ -101,10 +101,10 @@ fn disposable_handles_are_idempotent_and_stale_slots_stay_inert() {
     assert_eq!(live_ran.load(Ordering::SeqCst), 1);
 
     let service = ctx.provide(Arc::new(Token { value: 2 })).unwrap();
-    assert_eq!(ctx.get::<Token>().unwrap().value, 2);
+    assert_eq!(ctx.get::<Token>().unwrap().unwrap().value, 2);
     service.dispose().unwrap();
     service.dispose().unwrap();
-    assert!(ctx.get::<Token>().is_none());
+    assert!(ctx.get::<Token>().unwrap().is_none());
     ctx.dispose().unwrap();
 }
 
@@ -152,8 +152,12 @@ fn dropping_context_runs_nothing_and_disposed_rejects_registration() {
         ctx.provide(Arc::new(Token { value: 1 })),
         Err(Error::ContextInactive)
     ));
+    assert!(matches!(ctx.child(), Err(Error::ContextInactive)));
+    assert!(matches!(ctx.isolate(), Err(Error::ContextInactive)));
     assert!(matches!(ctx.fork(), Err(Error::ContextInactive)));
-    assert!(matches!(ctx.extend(), Err(Error::ContextInactive)));
+    let other = Context::new();
+    assert!(matches!(ctx.extend(&other), Err(Error::ContextInactive)));
+    assert!(matches!(ctx.join(&other), Err(Error::ContextInactive)));
     ctx.dispose().unwrap();
 }
 

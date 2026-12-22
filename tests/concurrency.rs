@@ -21,7 +21,7 @@ impl Service for Alpha {
 }
 
 fn busy(result: Result<(), Error>) -> bool {
-    matches!(result, Err(Error::DisposalBusy))
+    matches!(result, Err(Error::ContextBusy))
 }
 
 fn gate(
@@ -71,7 +71,7 @@ fn only_one_concurrent_registration_wins() {
     });
 
     let value = winner.lock().unwrap().expect("exactly one winner");
-    assert_eq!(ctx.get::<Alpha>().unwrap().value, value);
+    assert_eq!(ctx.get::<Alpha>().unwrap().unwrap().value, value);
     ctx.dispose().unwrap();
 }
 
@@ -90,7 +90,7 @@ fn running_cleanup_reports_busy_until_it_ends() {
     wait(&started);
     assert!(
         busy(ctx.dispose()),
-        "second dispose must report DisposalBusy while a cleanup runs"
+        "second dispose must report ContextBusy while a cleanup runs"
     );
 
     release.send(()).unwrap();
@@ -155,7 +155,7 @@ fn assert_disposing(ctx: &Context) {
         ctx.provide(Arc::new(Alpha { value: 1 })),
         Err(Error::ContextInactive)
     ));
-    assert!(matches!(ctx.fork(), Err(Error::ContextInactive)));
+    assert!(matches!(ctx.child(), Err(Error::ContextInactive)));
 }
 
 #[test]
@@ -283,7 +283,7 @@ fn parent_retries_after_concurrent_child_teardown() {
         parent
             .effect(move || first.send("parent-first").unwrap())
             .unwrap();
-        let child = parent.fork().unwrap();
+        let child = parent.child().unwrap();
         let child_event = events.clone();
         let (cleanup, started, release) = gate(Arc::new(AtomicUsize::new(0)));
         child
@@ -316,8 +316,8 @@ fn parent_retries_after_concurrent_child_teardown() {
 #[test]
 fn unregister_is_visible_across_threads_and_joined_views() {
     fn assert_missing(ctx: &Context) {
-        assert!(ctx.get::<Alpha>().is_none());
-        assert!(!ctx.has::<Alpha>());
+        assert!(matches!(ctx.get::<Alpha>(), Ok(None)));
+        assert!(!ctx.has::<Alpha>().unwrap());
         assert!(matches!(
             ctx.require::<Alpha>(),
             Err(Error::MissingService { .. })
@@ -327,7 +327,8 @@ fn unregister_is_visible_across_threads_and_joined_views() {
     bounded(|| {
         let source = Context::new();
         let handle = source.provide(Arc::new(Alpha { value: 7 })).unwrap();
-        let joined = Context::new().join(&source).unwrap();
+        let joined = Context::new();
+        let link = joined.join(&source).unwrap();
         let prior = joined.require::<Alpha>().unwrap();
         let start = Barrier::new(2);
         thread::scope(|scope| {
@@ -336,7 +337,7 @@ fn unregister_is_visible_across_threads_and_joined_views() {
                 handle.dispose().unwrap();
             });
             start.wait();
-            if let Some(found) = joined.get::<Alpha>() {
+            if let Some(found) = joined.get::<Alpha>().unwrap() {
                 assert!(Arc::ptr_eq(&found, &prior));
             }
             writer.join().unwrap();
@@ -345,9 +346,9 @@ fn unregister_is_visible_across_threads_and_joined_views() {
         assert_missing(&joined);
         source.provide(Arc::new(Alpha { value: 8 })).unwrap();
         assert_eq!(source.require::<Alpha>().unwrap().value, 8);
-        assert_missing(&joined);
-        joined.join(&source).unwrap();
         assert_eq!(joined.require::<Alpha>().unwrap().value, 8);
         assert_eq!(prior.value, 7);
+        link.dispose().unwrap();
+        assert_missing(&joined);
     });
 }

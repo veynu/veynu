@@ -28,9 +28,9 @@ fn context_benches(c: &mut Criterion) {
             || {
                 let root = Context::new();
                 for _ in 0..8 {
-                    let child = root.fork().expect("fork");
+                    let child = root.child().expect("child");
                     for _ in 0..4 {
-                        let leaf = child.fork().expect("fork");
+                        let leaf = child.child().expect("child");
                         leaf.effect(|| {}).expect("effect");
                     }
                 }
@@ -40,17 +40,24 @@ fn context_benches(c: &mut Criterion) {
             BatchSize::LargeInput,
         );
     });
+    group.bench_function("child", |b| {
+        b.iter_batched_ref(
+            Context::new,
+            |root| root.child().expect("child"),
+            BatchSize::LargeInput,
+        );
+    });
+    group.bench_function("isolate", |b| {
+        b.iter_batched_ref(
+            Context::new,
+            |root| root.isolate().expect("isolate"),
+            BatchSize::LargeInput,
+        );
+    });
     group.bench_function("fork", |b| {
         b.iter_batched_ref(
             Context::new,
             |root| root.fork().expect("fork"),
-            BatchSize::LargeInput,
-        );
-    });
-    group.bench_function("extend", |b| {
-        b.iter_batched_ref(
-            Context::new,
-            |root| root.extend().expect("extend"),
             BatchSize::LargeInput,
         );
     });
@@ -69,11 +76,11 @@ fn service_benches(c: &mut Criterion) {
     let hit = Context::new();
     hit.provide(Arc::new(Svc)).expect("provide");
     group.bench_function("get_hit", |b| {
-        b.iter(|| black_box(hit.get::<Svc>().is_some()));
+        b.iter(|| black_box(hit.get::<Svc>().expect("get").is_some()));
     });
     let miss = Context::new();
     group.bench_function("get_miss", |b| {
-        b.iter(|| black_box(miss.get::<Svc>().is_some()));
+        b.iter(|| black_box(miss.get::<Svc>().expect("get").is_some()));
     });
     group.bench_function("has_hit", |b| b.iter(|| black_box(hit.has::<Svc>())));
     group.bench_function("has_miss", |b| b.iter(|| black_box(miss.has::<Svc>())));
@@ -92,7 +99,7 @@ fn service_benches(c: &mut Criterion) {
                 for _ in 0..WORKERS {
                     scope.spawn(|| {
                         for _ in 0..READS {
-                            black_box(hit.get::<Svc>().is_some());
+                            black_box(hit.get::<Svc>().expect("get").is_some());
                         }
                     });
                 }
@@ -106,6 +113,18 @@ fn scope_benches(c: &mut Criterion) {
     let mut group = c.benchmark_group("scope");
     let provider = Context::new();
     provider.provide(Arc::new(Svc)).expect("provide");
+    group.bench_function("extend_first", |b| {
+        b.iter_batched_ref(
+            Context::new,
+            |consumer| consumer.extend(&provider).expect("extend"),
+            BatchSize::LargeInput,
+        );
+    });
+    let extended = Context::new();
+    extended.extend(&provider).expect("extend");
+    group.bench_function("extend_repeat", |b| {
+        b.iter(|| black_box(extended.extend(&provider).expect("extend")));
+    });
     group.bench_function("join_first", |b| {
         b.iter_batched_ref(
             Context::new,
@@ -114,9 +133,12 @@ fn scope_benches(c: &mut Criterion) {
         );
     });
     let consumer = Context::new();
-    consumer.join(&provider).expect("join");
     group.bench_function("join_repeat", |b| {
-        b.iter(|| black_box(consumer.join(&provider).expect("join")));
+        b.iter(|| {
+            let link = consumer.join(&provider).expect("join");
+            black_box(&link);
+            link.dispose().expect("dispose");
+        });
     });
     group.finish();
 }

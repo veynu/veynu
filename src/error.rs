@@ -5,13 +5,16 @@ use smol_str::SmolStr;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[cfg_attr(feature = "miette", derive(miette::Diagnostic))]
 pub enum Error {
-    /// A different live registration already uses this service name.
-    #[error("service `{0}` is already provided in this scope")]
+    /// A different live registration already uses this service name, whether
+    /// registered locally or exposed by a directly linked scope.
+    #[error("service `{0}` is already provided in this scope or a directly linked scope")]
     #[cfg_attr(
         feature = "miette",
         diagnostic(
             code(veynu::duplicate_service),
-            help("reuse the registered service or unregister it before providing it again")
+            help(
+                "reuse the live service, unregister the conflicting registration, or dispose the conflicting link"
+            )
         )
     )]
     DuplicateService(
@@ -46,15 +49,15 @@ pub enum Error {
 
     /// Disposal encountered unfinished setup or cleanup, or the context
     /// is already responsible for disposing the requested effect.
-    #[error("setup or cleanup is pending or the context has claimed the effect for disposal")]
+    #[error("setup, cleanup, or disposal is still in progress")]
     #[cfg_attr(
         feature = "miette",
         diagnostic(
-            code(veynu::disposal_busy),
+            code(veynu::context_busy),
             help(
                 "Retry after setup or cleanup finishes. If context disposal has started, retry Context::dispose"
             )
         )
     )]
-    DisposalBusy,
+    ContextBusy,
 }

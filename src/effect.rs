@@ -1,12 +1,10 @@
 use std::fmt;
-use std::mem;
 use std::sync::Weak;
 
-use parking_lot::MutexGuard;
 use trexa::Key;
 
-use crate::fiber::{Fiber, Inner, Resource};
-use crate::{Error, Result};
+use crate::Result;
+use crate::fiber::Fiber;
 
 /// A user cleanup registered with a context.
 ///
@@ -43,63 +41,23 @@ impl Disposable {
     /// Cancellation counts immediately, even during setup or its immediate
     /// cleanup. A committed effect counts only once its cleanup ends.
     pub fn is_disposed(&self) -> bool {
-        self.fiber.upgrade().is_none_or(|fiber| {
-            matches!(
-                fiber.lock().resources.get(self.key),
-                None | Some(Resource::Cancelled)
-            )
-        })
+        self.fiber
+            .upgrade()
+            .is_none_or(|fiber| fiber.slot_disposed(self.key))
     }
 
     /// Cancels a pending registration without interrupting setup, or runs a
     /// committed cleanup once.
     /// Repeated cancellation and disposal of a removed registration are no-ops.
     ///
-    /// Returns [`Error::DisposalBusy`] if committed cleanup is running or context
-    /// disposal has claimed the remaining effects. In the latter case, retry
-    /// [`crate::Context::dispose`]. A cleanup panic propagates after removal.
+    /// Returns [`Error::ContextBusy`][crate::Error::ContextBusy] if committed
+    /// cleanup is running or context disposal has claimed the remaining
+    /// effects. In the latter case, retry [`crate::Context::dispose`]. A cleanup
+    /// panic propagates after removal.
     pub fn dispose(&self) -> Result<()> {
         let Some(fiber) = self.fiber.upgrade() else {
             return Ok(());
         };
-        let mut inner = fiber.lock();
-        let active = inner.state.is_active();
-        match inner.resources.get_mut(self.key) {
-            Some(slot @ Resource::Pending) => {
-                *slot = Resource::Cancelled;
-            }
-            Some(Resource::Effect(_)) if active => Cleanup {
-                inner: &mut inner,
-                key: self.key,
-            }
-            .invoke(),
-            Some(Resource::Effect(_) | Resource::Disposing) => return Err(Error::DisposalBusy),
-            _ => {}
-        }
-        Ok(())
-    }
-}
-
-pub(crate) struct Cleanup<'a, 'm> {
-    pub(crate) inner: &'a mut MutexGuard<'m, Inner>,
-    pub(crate) key: Key,
-}
-
-impl Cleanup<'_, '_> {
-    #[inline]
-    pub(crate) fn invoke(self) {
-        let slot = &mut self.inner.resources[self.key];
-        // Leave a busy sentinel while user code runs unlocked. The guard
-        // relocks before Drop removes the slot, including on unwind.
-        let Resource::Effect(effect) = mem::replace(slot, Resource::Disposing) else {
-            unreachable!()
-        };
-        MutexGuard::unlocked(self.inner, effect);
-    }
-}
-
-impl Drop for Cleanup<'_, '_> {
-    fn drop(&mut self) {
-        self.inner.resources.remove(self.key);
+        fiber.dispose_slot(self.key)
     }
 }

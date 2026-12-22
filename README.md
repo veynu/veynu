@@ -10,7 +10,7 @@ A lightweight, thread-safe Rust library for scope isolation and resource lifecyc
 
 ## Introduction
 
-`Context` combines a Scope with a Fiber. A Scope decides what is visible, and a Fiber decides what is owned and when it is cleaned up. Cloning a Context shares both. `fork` shares the Scope but creates a new Fiber, so a child sees the same services while cleaning up its own registrations independently. `extend` creates a fresh Scope under a new Fiber and starts empty. Disposing a child releases only its own registrations, and a parent disposing later cleans up the children still registered. `join` copies weak entry references from another Scope into the receiver, which keeps imported services visible without transferring ownership.
+`Context` combines a Scope with a Fiber. A Scope decides what is visible, and a Fiber decides what is owned and when it is cleaned up. Cloning a Context shares both. `child` shares the Scope but creates a new Fiber, so a child sees the same services while cleaning up its own registrations independently. `isolate` creates a fresh Scope under a new Fiber and starts empty. `extend` imports a snapshot of another scope's currently live services as weak references, while `fork` combines isolation with such a snapshot. `join` links another scope into the receiver for live lookup and returns a `Disposable` that owns the link. Disposing a child releases only its own registrations, and a parent disposing later cleans up the children still registered.
 
 ## Getting Started
 
@@ -33,14 +33,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     let app = Context::new();
     let registration = app.provide(Arc::new(Config))?;
 
-    let isolated = app.extend()?;
-    assert!(isolated.get::<Config>().is_none());
+    let isolated = app.isolate()?;
+    assert!(isolated.get::<Config>()?.is_none());
 
-    let view = isolated.join(&app)?;
-    assert!(view.get::<Config>().is_some());
+    let link = isolated.join(&app)?;
+    assert!(isolated.get::<Config>()?.is_some());
 
     registration.dispose()?;
-    assert!(view.get::<Config>().is_none());
+    assert!(isolated.get::<Config>()?.is_none());
+
+    link.dispose()?;
 
     app.dispose()?;
     Ok(())
@@ -49,9 +51,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 ## Features
 
-- Isolate services with `extend` and import them explicitly with `join`
-- Forked and extended children dispose separately, the parent cleans up the rest
-- `has` checks for a live service, `get` returns an option, and `require` returns `Error::MissingService` on a miss. All support concrete services and `Arc<dyn Trait>`.
+- Isolate services with `isolate`, snapshot them with `fork` or `extend`, and link another scope for live lookup with `join`
+- Child, isolated, and forked children dispose separately, the parent cleans up the rest
+- `get` returns `Result<Option<_>>`, `has` returns `Result<bool>`, and `require` returns `Error::MissingService` on a miss. All support concrete services and `Arc<dyn Trait>`. Two distinct live registrations sharing a name, even of different types, make the lookup return `Error::DuplicateService`, while the same registration reached several ways counts once.
 - `downgrade` creates a `WeakContext`. `upgrade` succeeds while both Scope and Fiber live, even after disposal.
 - `Context::state` snapshots `Active`, `Disposing`, or `Disposed`. `Context::is_active` is true only for `Active`, and `Context::is_disposed` is true only for `Disposed`.
 - Thread-safe contexts with synchronous operations
@@ -62,11 +64,17 @@ fn main() -> Result<(), Box<dyn Error>> {
 | Operation | Visibility | Ownership |
 | --- | --- | --- |
 | `clone` | Same Scope and services | Same Fiber |
-| `fork` | Parent Scope | New Fiber owns its registrations |
-| `extend` | Fresh empty Scope | New Fiber owns its registrations |
-| `join` | Receiver Scope stores weak references to source registrations | Cleanup stays with the original Fiber |
+| `child` | Parent Scope | New Fiber owns its registrations |
+| `isolate` | Fresh empty Scope | New Fiber owns its registrations |
+| `extend` | Snapshot of the source's currently live services as weak references | Cleanup stays with the original Fiber |
+| `fork` | Independent snapshot of the current Scope's live services | New Fiber owns its registrations; imports keep the original cleanup |
+| `join` | Local services plus the local services of directly linked scopes | The receiver's Fiber owns new registrations and the link |
 
-Importing the same registration twice has no effect. If a name maps to a different active registration, the whole `join` fails and the receiver stays unchanged. Services added to the source scope later need another import. A lookup that overlaps unregistration may still return an `Arc` if it finds the entry active. Once unregistration completes, subsequent lookups in the original scope and all importing scopes miss that entry. Previously acquired `Arc`s remain valid.
+Importing the same registration twice with `extend` has no effect. If a name maps to a different active registration, the whole `extend` fails and the receiver stays unchanged. Services added to the source scope later are not imported; use `fork` for an isolated snapshot or `join` for live access to the target Scope.
+
+`receiver.join(&target)` registers one link from the receiver's Scope to the target Scope and returns a `Disposable` for it. The receiver must be active; the target Fiber need not be. Lookups combine the receiver's own live services with the local services of each directly linked scope, without following further links. Registrations stay local to the context that makes them. Each call adds an independent link, and linking the same scope has no visible effect. Links belong to the receiver's shared Scope and Fiber, so clones and children observe them and disposing the Fiber removes them. Dropping the returned handle leaves the link active; `Disposable::dispose` removes only that link. The target Scope is held weakly. A lookup that sees two distinct live registrations with the same name returns `Error::DuplicateService`; disposing either registration resolves it.
+
+A lookup that overlaps unregistration may still return an `Arc` if it finds the entry active. Once unregistration completes, subsequent lookups in the original scope, in any scope that imported the registration, and in any scope that links the scope holding it miss that entry. Previously acquired `Arc`s remain valid.
 
 Call `Context::dispose` explicitly to run cleanups in reverse registration order. Dropping a `Context` runs no cleanup callbacks. After disposal, the Scope still allows lookups of services owned by other Fibers. A `WeakContext` can still upgrade while both the Scope and Fiber live.
 
@@ -78,7 +86,7 @@ Both `Disposable::dispose` and `Context::dispose` can cancel a reservation witho
 
 `Context::dispose` succeeds and the context reaches `Disposed` only after all setup and cleanup callbacks in the context and its descendants have ended. Disposal does not wait for external callbacks or background tasks unless the registered cleanup waits for them.
 
-If setup or cleanup is still running, even for a cancelled registration, disposal stops before earlier registrations and returns `DisposalBusy` without waiting. The context stays `Disposing` and rejects registrations. Retry `Context::dispose` after the callback ends. A panicking cleanup is consumed and skipped on retry.
+If setup or cleanup is still running, even for a cancelled registration, disposal stops before earlier registrations and returns `ContextBusy` without waiting. The context stays `Disposing` and rejects registrations. Retry `Context::dispose` after the callback ends. A panicking cleanup is consumed and skipped on retry.
 
 ## Contributing
 

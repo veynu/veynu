@@ -16,7 +16,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let app = Context::new();
     app.provide(Arc::new(Config { name: "demo" }))?;
 
-    let config = app.get::<Config>().expect("config was just registered");
+    let config = app.get::<Config>()?.expect("config was just registered");
     println!("Starting {}", config.name);
 
     app.effect(move || println!("Stopping {}", config.name))?;
