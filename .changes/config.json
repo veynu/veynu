@@ -31,8 +31,8 @@
           "pipe": true
         },
         {
-          "command": "cargo publish",
-          "dryRunCommand": "cargo publish --dry-run",
+          "command": "cargo publish -p veynu",
+          "dryRunCommand": "cargo publish -p veynu --dry-run",
           "pipe": true
         },
         {
@@ -56,7 +56,7 @@
   },
   "packages": {
     "veynu": {
-      "path": ".",
+      "path": "pkg/rust",
       "manager": "rust"
     }
   }

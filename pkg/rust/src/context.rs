@@ -2,20 +2,20 @@ use std::fmt;
 use std::sync::{Arc, Weak};
 
 use crate::effect::Disposable;
-use crate::fiber::Fiber;
+use crate::lifetime::Lifetime;
 use crate::scope::Scope;
 use crate::{Error, Result, Service, State};
 
 /// A handle to a scope and its resource lifetime.
 ///
-/// Clones share one scope and one fiber, so every handle observes the same
+/// Clones share one scope and one lifetime, so every handle observes the same
 /// services and disposal state. The type is `Send + Sync` and works on any
 /// thread without a runtime. Dropping a handle does not invoke cleanup
 /// callbacks. Call [`Self::dispose`] to run them.
 #[derive(Clone, Default)]
 pub struct Context {
     scope: Arc<Scope>,
-    fiber: Arc<Fiber>,
+    lifetime: Arc<Lifetime>,
 }
 
 impl fmt::Debug for Context {
@@ -25,15 +25,15 @@ impl fmt::Debug for Context {
     }
 }
 
-/// A reference that keeps neither the scope nor the fiber alive.
+/// A reference that keeps neither the scope nor the lifetime alive.
 ///
 /// Capture a `WeakContext` in a callback stored by the same context to avoid
 /// a reference cycle. [`Self::upgrade`] can succeed after disposal if both
-/// the scope and the fiber still exist.
+/// the scope and the lifetime still exist.
 #[derive(Clone)]
 pub struct WeakContext {
     scope: Weak<Scope>,
-    fiber: Weak<Fiber>,
+    lifetime: Weak<Lifetime>,
 }
 
 impl fmt::Debug for WeakContext {
@@ -51,7 +51,7 @@ impl WeakContext {
     pub fn upgrade(&self) -> Option<Context> {
         Some(Context {
             scope: self.scope.upgrade()?,
-            fiber: self.fiber.upgrade()?,
+            lifetime: self.lifetime.upgrade()?,
         })
     }
 }
@@ -68,14 +68,14 @@ impl Context {
     pub fn downgrade(&self) -> WeakContext {
         WeakContext {
             scope: Arc::downgrade(&self.scope),
-            fiber: Arc::downgrade(&self.fiber),
+            lifetime: Arc::downgrade(&self.lifetime),
         }
     }
 
-    /// Takes a snapshot of the fiber state, which may change concurrently.
+    /// Takes a snapshot of the lifetime state, which may change concurrently.
     #[inline]
     pub fn state(&self) -> State {
-        self.fiber.state()
+        self.lifetime.state()
     }
 
     /// Returns whether the context currently accepts registrations.
@@ -99,7 +99,7 @@ impl Context {
     pub fn child(&self) -> Result<Self> {
         Ok(Self {
             scope: Arc::clone(&self.scope),
-            fiber: self.fiber.child()?,
+            lifetime: self.lifetime.child()?,
         })
     }
 
@@ -111,7 +111,7 @@ impl Context {
     pub fn isolate(&self) -> Result<Self> {
         Ok(Self {
             scope: Arc::new(Scope::default()),
-            fiber: self.fiber.child()?,
+            lifetime: self.lifetime.child()?,
         })
     }
 
@@ -123,14 +123,11 @@ impl Context {
     /// are skipped and inactive entries can be replaced. If two distinct live
     /// entries share a name, [`Error::DuplicateService`] aborts the entire import.
     ///
-    /// Imports follow the original registration's lifetime. The source fiber
+    /// Imports follow the original registration's lifetime. The source context
     /// need not be active. The receiver must be active even for an empty source
     /// or a shared scope. Returns a clone of the receiver.
     pub fn extend(&self, source: &Self) -> Result<Self> {
-        if !self.is_active() {
-            return Err(Error::ContextInactive);
-        }
-        self.scope.extend(&source.scope, &self.fiber)?;
+        self.scope.extend(&source.scope, &self.lifetime)?;
         Ok(self.clone())
     }
 
@@ -144,7 +141,9 @@ impl Context {
     /// operations.
     #[inline]
     pub fn fork(&self) -> Result<Self> {
-        self.isolate()?.extend(self)
+        let child = self.isolate()?;
+        child.scope.extend(&self.scope, &child.lifetime)?;
+        Ok(child)
     }
 
     /// Links the scope of `other` into this scope until the returned handle or
@@ -157,7 +156,7 @@ impl Context {
     /// only this context must be active. The target scope stays weakly
     /// referenced and may be disposed or dropped later.
     pub fn join(&self, other: &Self) -> Result<Disposable> {
-        self.scope.join(&other.scope, &self.fiber)
+        self.scope.join(&other.scope, &self.lifetime)
     }
 
     /// Registers `service` in this scope under its [`Service::name`].
@@ -169,7 +168,7 @@ impl Context {
     /// The context owns the registration. Call [`Disposable::dispose`] to
     /// remove it early. Existing service handles remain valid.
     pub fn provide<S: Service + ?Sized>(&self, service: Arc<S>) -> Result<Disposable> {
-        self.scope.provide(&self.fiber, service)
+        self.scope.provide(&self.lifetime, service)
     }
 
     /// Resolves the live service of type `S` from this scope.
@@ -210,7 +209,7 @@ impl Context {
     /// Registration fails with [`Error::ContextInactive`] once disposal starts.
     /// A cleanup panic propagates and consumes the effect.
     pub fn effect(&self, effect: impl FnOnce() + Send + 'static) -> Result<Disposable> {
-        self.fiber.register(|| Ok(Box::new(effect)))
+        self.lifetime.effect(effect)
     }
 
     /// Reserves a place in disposal order, then calls `setup` with its handle.
@@ -239,7 +238,7 @@ impl Context {
         F: FnOnce(Disposable) -> D,
         D: FnOnce() + Send + 'static,
     {
-        self.fiber.effect_with(setup)
+        self.lifetime.effect_with(setup)
     }
 
     /// Disposes the context and every child lifetime it opened.
@@ -253,14 +252,14 @@ impl Context {
     /// rejects registrations. Retry disposal after the callback ends.
     #[inline]
     pub fn dispose(&self) -> Result<()> {
-        self.fiber.dispose()
+        self.lifetime.dispose()
     }
 }
 
 impl PartialEq for Context {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.scope, &other.scope) && Arc::ptr_eq(&self.fiber, &other.fiber)
+        Arc::ptr_eq(&self.scope, &other.scope) && Arc::ptr_eq(&self.lifetime, &other.lifetime)
     }
 }
 

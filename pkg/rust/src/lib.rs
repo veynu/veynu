@@ -2,7 +2,7 @@
 //! thread-safe use, independent of any async runtime.
 //!
 //! Every [`Context`] combines a scope that indexes services by name and a
-//! fiber that owns registrations and child lifetimes. Clones share both.
+//! lifetime that owns registrations and child lifetimes. Clones share both.
 //! Dropping a handle does not run effects. Call [`Context::dispose`] explicitly.
 //! [`Context::child`] opens a child lifetime sharing the current scope,
 //! [`Context::isolate`] opens one with a fresh scope, [`Context::extend`]
@@ -10,7 +10,7 @@
 //! with a snapshot, and [`Context::join`] links another scope for live lookup.
 //! [`WeakContext::upgrade`]
 //! succeeds while both halves live, even after disposal. [`Context::state`]
-//! snapshots the fiber state. [`Context::is_disposed`] tests for [`State::Disposed`].
+//! snapshots the lifetime state. [`Context::is_disposed`] tests for [`State::Disposed`].
 //!
 //! [`Context::provide`] registers a [`Service`]. [`Context::has`], [`Context::get`]
 //! and [`Context::require`] scan the scope and its directly linked scopes by
@@ -30,11 +30,12 @@ mod effect;
 pub use effect::{Disposable, Effect};
 mod error;
 pub use error::Error;
-mod fiber;
-pub use fiber::State;
+mod lifetime;
+pub use lifetime::State;
 mod scope;
 mod service;
 pub use service::Service;
+mod snapshot;
 
 pub use smol_str::SmolStr;
 

@@ -4,7 +4,7 @@ use std::sync::Weak;
 use trexa::Key;
 
 use crate::Result;
-use crate::fiber::Fiber;
+use crate::lifetime::Lifetime;
 
 /// A user cleanup registered with a context.
 ///
@@ -18,7 +18,7 @@ pub type Effect = Box<dyn FnOnce() + Send + 'static>;
 /// leaves the registration in place.
 #[derive(Clone)]
 pub struct Disposable {
-    fiber: Weak<Fiber>,
+    lifetime: Weak<Lifetime>,
     key: Key,
 }
 
@@ -33,17 +33,17 @@ impl fmt::Debug for Disposable {
 
 impl Disposable {
     #[inline]
-    pub(crate) const fn new(fiber: Weak<Fiber>, key: Key) -> Self {
-        Self { fiber, key }
+    pub(crate) const fn new(lifetime: Weak<Lifetime>, key: Key) -> Self {
+        Self { lifetime, key }
     }
 
-    /// Returns whether the registration was cancelled, removed, or lost its fiber.
+    /// Returns whether the registration was cancelled, removed, or lost its owner.
     /// Cancellation counts immediately, even during setup or its immediate
     /// cleanup. A committed effect counts only once its cleanup ends.
     pub fn is_disposed(&self) -> bool {
-        self.fiber
+        self.lifetime
             .upgrade()
-            .is_none_or(|fiber| fiber.slot_disposed(self.key))
+            .is_none_or(|lifetime| lifetime.slot_disposed(self.key))
     }
 
     /// Cancels a pending registration without interrupting setup, or runs a
@@ -55,9 +55,9 @@ impl Disposable {
     /// effects. In the latter case, retry [`crate::Context::dispose`]. A cleanup
     /// panic propagates after removal.
     pub fn dispose(&self) -> Result<()> {
-        let Some(fiber) = self.fiber.upgrade() else {
+        let Some(lifetime) = self.lifetime.upgrade() else {
             return Ok(());
         };
-        fiber.dispose_slot(self.key)
+        lifetime.dispose_slot(self.key)
     }
 }

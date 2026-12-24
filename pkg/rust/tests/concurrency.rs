@@ -49,30 +49,101 @@ fn wait(started: &mpsc::Receiver<()>) {
 
 #[test]
 fn only_one_concurrent_registration_wins() {
-    let ctx = Arc::new(Context::new());
-    let barrier = Arc::new(Barrier::new(5));
-    let winner = Arc::new(Mutex::new(None));
-
-    thread::scope(|scope| {
-        for value in 0..4 {
-            let ctx = ctx.clone();
-            let barrier = barrier.clone();
-            let winner = winner.clone();
-            scope.spawn(move || {
-                barrier.wait();
-                match ctx.provide(Arc::new(Alpha { value })) {
-                    Ok(_) => *winner.lock().unwrap() = Some(value),
-                    Err(Error::DuplicateService(_)) => {}
-                    Err(other) => panic!("unexpected error: {other:?}"),
-                }
-            });
-        }
-        barrier.wait();
+    let parent = Context::new();
+    let barrier = Barrier::new(4);
+    let winners = thread::scope(|scope| {
+        let workers = (0..4)
+            .map(|value| {
+                let child = parent.child().unwrap();
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    match child.provide(Arc::new(Alpha { value })) {
+                        Ok(_) => Some((child, value)),
+                        Err(Error::DuplicateService(_)) => None,
+                        Err(other) => panic!("unexpected error: {other:?}"),
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        workers
+            .into_iter()
+            .filter_map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
     });
+    assert_eq!(winners.len(), 1);
+    let (winner, value) = &winners[0];
+    assert_eq!(parent.require::<Alpha>().unwrap().value, *value);
+    winner.dispose().unwrap();
+    assert!(!parent.has::<Alpha>().unwrap());
+    parent.dispose().unwrap();
+}
 
-    let value = winner.lock().unwrap().expect("exactly one winner");
-    assert_eq!(ctx.get::<Alpha>().unwrap().unwrap().value, value);
-    ctx.dispose().unwrap();
+#[test]
+fn service_drop_can_reenter_context() {
+    struct Probe {
+        ctx: Context,
+        drops: mpsc::Sender<(State, bool)>,
+    }
+
+    impl Service for Probe {
+        fn name() -> SmolStr {
+            "probe".into()
+        }
+    }
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            let visible = self.ctx.has::<Self>().unwrap();
+            let state = self.ctx.state();
+            match self.ctx.effect(|| {}) {
+                Ok(handle) => handle.dispose().unwrap(),
+                Err(Error::ContextInactive) => assert_eq!(state, State::Disposing),
+                Err(other) => panic!("unexpected error: {other:?}"),
+            }
+            self.drops.send((state, visible)).unwrap();
+        }
+    }
+
+    bounded(|| {
+        let ctx = Context::new();
+        let (drops, events) = mpsc::channel();
+        let provide = || {
+            ctx.provide(Arc::new(Probe {
+                ctx: ctx.clone(),
+                drops: drops.clone(),
+            }))
+        };
+        provide().unwrap();
+        assert!(matches!(provide(), Err(Error::DuplicateService(_))));
+        assert_eq!(events.try_recv().unwrap(), (State::Active, true));
+        ctx.dispose().unwrap();
+        assert_eq!(events.try_recv().unwrap(), (State::Disposing, false));
+    });
+}
+
+#[test]
+fn parent_disposal_waits_for_child_cleanup() {
+    bounded(|| {
+        let parent = Context::new();
+        let child = parent.child().unwrap();
+        let ran = Arc::new(AtomicUsize::new(0));
+        let (cleanup, started, release) = gate(ran.clone());
+        let handle = child.effect(cleanup).unwrap();
+        let driver = parent.clone();
+        let worker = thread::spawn(move || driver.dispose());
+        wait(&started);
+        assert_disposing(&child);
+        assert_disposing(&parent);
+        assert!(busy(handle.dispose()));
+        release.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+        assert!(child.is_disposed() && parent.is_disposed());
+        handle.dispose().unwrap();
+        child.dispose().unwrap();
+        parent.dispose().unwrap();
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+    });
 }
 
 #[test]
