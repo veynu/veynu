@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.0]
+
+### Breaking Changes
+
+- [`abe7888`](https://github.com/veynu/veynu/commit/abe7888e254343032d5479d1bab785f07b803853) Change the license from MIT to MITNC 1.0 (MIT + NO CLAUDE). Before redistributing, review the exclusions in Section 2 of `LICENSE` and include the copyright notice and license terms with your copies.
+
 ## [0.4.2]
 
 ### Bug Fixes

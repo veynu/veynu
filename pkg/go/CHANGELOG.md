@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.0]
+
+### Breaking Changes
+
+- [`abe7888`](https://github.com/veynu/veynu/commit/abe7888e254343032d5479d1bab785f07b803853) Require Go 1.27.0 or later and identify services solely by exact Go type. When upgrading from v0.1.0, remove named keys and move service calls to `Context`. For `db` of type `*sql.DB`, update calls as follows.
+    
+    - `DB.Provide(ctx, db)` → `ctx.Provide(db)`
+    - `DB.Get(ctx)` → `ctx.Get[*sql.DB]()`
+    - `DB.Has(ctx)` → `ctx.Has[*sql.DB]()`
+    - `DB.Require(ctx)` → `ctx.Require[*sql.DB]()`
+    
+    Use `ctx.Provide[Cache](impl)` to register a concrete implementation by interface. To distinguish two `*sql.DB` instances in one scope, define separate wrapper types such as `type PrimaryDB struct{ *sql.DB }` and `type ReplicaDB struct{ *sql.DB }`. Aliases preserve the original type’s identity.
+- [`abe7888`](https://github.com/veynu/veynu/commit/abe7888e254343032d5479d1bab785f07b803853) Change the license from MIT to MITNC 1.0 (MIT + NO CLAUDE). Before redistributing, review the exclusions in Section 2 of `LICENSE` and include the copyright notice and license terms with your copies.
+
 ## [0.1.0]
 
 ### New Features
