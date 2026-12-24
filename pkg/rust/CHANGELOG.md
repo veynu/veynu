@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.1]
+
+### Performance Improvements
+
+- [`39192ce`](https://github.com/veynu/veynu/commit/39192ce2a53d748c1122e7ee102273b3f7349ec5) Reduce contention during concurrent service lookups and avoid redundant work when multiple links resolve to the same registration.
+
 ## [0.4.0]
 
 ### Breaking Changes
