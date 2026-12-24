@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2]
+
+### Bug Fixes
+
+- [`df42d76`](https://github.com/veynu/veynu/commit/df42d76072880d9186c1b9f861ae1fc5c53dd320) Prevent in-flight lookups from resolving newly registered services through a `join` link after its last handle is explicitly disposed.
+- [`df42d76`](https://github.com/veynu/veynu/commit/df42d76072880d9186c1b9f861ae1fc5c53dd320) Remove expired service names during repeated `extend` imports to limit memory growth in long-lived scopes.
+
 ## [0.4.1]
 
 ### Performance Improvements
