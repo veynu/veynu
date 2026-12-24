@@ -9,7 +9,7 @@ Veynu 帮助 Rust 和 Go 开发者控制服务的可见范围和资源的清理�
 ## 使用指南
 
 - [Rust](pkg/rust/README.zh-CN.md) (Rust 1.95+)
-- [Go](pkg/go/README.zh-CN.md) (Go 1.24+)
+- [Go](pkg/go/README.zh-CN.md) (Go 1.27.0+)
 
 ## 参与贡献
 
@@ -17,4 +17,4 @@ Veynu 帮助 Rust 和 Go 开发者控制服务的可见范围和资源的清理�
 
 ## 许可证
 
-基于 [MIT License](LICENSE) 发布。
+[MITNC 1.0 (MIT + NO CLAUDE)](https://github.com/the-shop/mitnc)，详见 [LICENSE](LICENSE)。

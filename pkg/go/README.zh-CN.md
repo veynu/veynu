@@ -6,7 +6,7 @@
 
 ## 安装
 
-需要 Go 1.24 或更高版本。模块发布后，在你的 Go 项目中运行以下命令安装。
+需要 Go 1.27.0 或更高版本。支持下列 `Context` 方法的版本发布后，在你的 Go 项目中运行以下命令安装。
 
 ```sh
 go get github.com/veynu/veynu/pkg/go
@@ -39,15 +39,15 @@ func main() {
 
 	child, err := root.Child()
 	check(err)
-	const port veynu.Service[int] = "port"
-	_, err = port.Provide(child, 8080)
+	type Port int
+	_, err = child.Provide(Port(8080))
 	check(err)
-	value, err := port.Require(root)
+	value, err := root.Require[Port]()
 	check(err)
 	fmt.Println(value)
 
 	check(child.Dispose())
-	ok, err := port.Has(root)
+	ok, err := root.Has[Port]()
 	check(err)
 	fmt.Println(ok)
 }
@@ -69,10 +69,19 @@ false
 
 ## 服务查找
 
-- 注册时按名称判重。查找时，`Service[T]` 的 `T` 必须与注册时声明的类型完全一致。
-- 要共享同一个实例，注册和查找时都用指针类型，例如 `Service[*Client]`。
-- 名称不存在或类型不匹配时，`Get` 和 `Has` 返回 `ok == false`，`Require` 返回 `ErrMissingService`。
-- 在同一作用域重复注册同名服务，或查到多条仍然有效的同名注册时，会返回 `ErrDuplicateService`。通过多条路径查到同一条注册只算一次。
+从 v0.1.0 升级需要 Go 1.27.0 或更高版本。删除具名键声明，将服务操作移到 `Context` 上。假设 `db` 的静态类型是 `*sql.DB`。
+
+| v0.1.0 | 升级后 |
+| --- | --- |
+| `DB.Provide(ctx, db)` | `ctx.Provide(db)` |
+| `DB.Get(ctx)` | `ctx.Get[*sql.DB]()` |
+| `DB.Has(ctx)` | `ctx.Has[*sql.DB]()` |
+| `DB.Require(ctx)` | `ctx.Require[*sql.DB]()` |
+
+- 每个作用域中，每种类型只能注册一个服务。查找时类型必须与注册时的类型完全一致。要按接口查找具体实现 `impl`，请用 `ctx.Provide[Cache](impl)` 注册，再调用 `ctx.Get[Cache]()`。
+- 要区分两个 `*sql.DB` 实例，请定义不同的包装类型，例如 `type PrimaryDB struct{ *sql.DB }` 和 `type ReplicaDB struct{ *sql.DB }`。类型别名 `type PrimaryDB = *sql.DB` 与 `*sql.DB` 是同一类型。
+- 找不到指定类型时，`Get` 和 `Has` 返回 `ok == false`，`Require` 返回 `ErrMissingService`。
+- 在同一作用域重复注册同一类型，或查到该类型的多条有效注册时，会返回 `ErrDuplicateService`。通过多条路径查到同一条注册只算一次。
 - 用 `errors.Is` 判断错误。
 
 ## 选择作用域
@@ -83,7 +92,7 @@ false
 | `Isolate()` | 创建空作用域。 |
 | `Fork()` | 新作用域从父作用域当前的注册快照开始。 |
 | `Join(other)` | 通过弱引用跟踪目标作用域的变化，仅查看目标作用域自身的注册。释放返回的句柄即可断开这条连接。 |
-| `Extend(source)` | 原子导入源作用域的注册快照。名称冲突时整次导入失败。 |
+| `Extend(source)` | 原子导入源作用域的注册快照。服务类型冲突时整次导入失败。 |
 
 `Fork` 和 `Extend` 不沿 `Join` 连接查找。原注册撤销后，快照中的对应服务也会消失。后续新增或替换的注册不会同步到快照。
 
@@ -108,4 +117,4 @@ go test ./...
 
 ## 许可证
 
-[MIT](../../LICENSE)
+[MITNC 1.0 (MIT + NO CLAUDE)](https://github.com/the-shop/mitnc)，详见 [LICENSE](https://github.com/veynu/veynu/blob/main/LICENSE)。

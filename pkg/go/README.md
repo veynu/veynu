@@ -6,7 +6,7 @@ Use Veynu to control which Go components can see a service and clean up registra
 
 ## Installation
 
-Requires Go 1.24 or later. Once a version is published, run this command in your Go module to install it.
+Requires Go 1.27.0 or later. Once a version with the `Context` methods below is published, run this command in your Go module to install it.
 
 ```sh
 go get github.com/veynu/veynu/pkg/go
@@ -39,15 +39,15 @@ func main() {
 
 	child, err := root.Child()
 	check(err)
-	const port veynu.Service[int] = "port"
-	_, err = port.Provide(child, 8080)
+	type Port int
+	_, err = child.Provide(Port(8080))
 	check(err)
-	value, err := port.Require(root)
+	value, err := root.Require[Port]()
 	check(err)
 	fmt.Println(value)
 
 	check(child.Dispose())
-	ok, err := port.Has(root)
+	ok, err := root.Has[Port]()
 	check(err)
 	fmt.Println(ok)
 }
@@ -69,10 +69,19 @@ false
 
 ## Service lookup
 
-- Names must be unique within a scope. For lookup, `T` in `Service[T]` must match the exact type declared at registration.
-- To share one instance, use a pointer type such as `Service[*Client]` for both registration and lookup.
-- For a missing name or a type mismatch, `Get` and `Has` return `ok == false` and `Require` returns `ErrMissingService`.
-- Registering the same name twice in one scope or finding distinct live registrations under one name returns `ErrDuplicateService`. A single registration reached through several paths counts once.
+Upgrading from v0.1.0 requires Go 1.27.0 or later. Remove named key declarations and move service calls to `Context`. The following examples assume `db` has static type `*sql.DB`.
+
+| v0.1.0 | After upgrading |
+| --- | --- |
+| `DB.Provide(ctx, db)` | `ctx.Provide(db)` |
+| `DB.Get(ctx)` | `ctx.Get[*sql.DB]()` |
+| `DB.Has(ctx)` | `ctx.Has[*sql.DB]()` |
+| `DB.Require(ctx)` | `ctx.Require[*sql.DB]()` |
+
+- Each scope allows one service per type. Lookup requires an exact match with the registered type. To look up a concrete implementation `impl` through an interface, register it with `ctx.Provide[Cache](impl)` and call `ctx.Get[Cache]()`.
+- To distinguish two `*sql.DB` instances, define separate wrapper types such as `type PrimaryDB struct{ *sql.DB }` and `type ReplicaDB struct{ *sql.DB }`. An alias like `type PrimaryDB = *sql.DB` has the same type identity as `*sql.DB`.
+- If the requested type is missing, `Get` and `Has` return `ok == false` and `Require` returns `ErrMissingService`.
+- Registering the same type twice in one scope or finding distinct live registrations for the same type returns `ErrDuplicateService`. A single registration reached through several paths counts once.
 - Check errors with `errors.Is`.
 
 ## Choosing a scope
@@ -83,7 +92,7 @@ false
 | `Isolate()` | Start with an empty scope. |
 | `Fork()` | Start a new scope with a snapshot of the parent’s current registrations. |
 | `Join(other)` | Follow changes through a direct weak link. Lookup stops after one hop. Dispose of the returned handle to remove that link. |
-| `Extend(source)` | Import a snapshot of the source registrations atomically. A name conflict aborts the entire import. |
+| `Extend(source)` | Import a snapshot of the source registrations atomically. A duplicate service type aborts the entire import. |
 
 `Fork` and `Extend` ignore links created by `Join`. Removing the original registration removes it from the snapshot. Later additions and replacements stay out of the snapshot.
 
@@ -108,4 +117,4 @@ go test ./...
 
 ## License
 
-[MIT](../../LICENSE)
+[MITNC 1.0 (MIT + NO CLAUDE)](https://github.com/the-shop/mitnc) — see [LICENSE](https://github.com/veynu/veynu/blob/main/LICENSE).

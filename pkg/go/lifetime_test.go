@@ -17,7 +17,7 @@ func assertInactive(t *testing.T, c Context) {
 	_, err = c.Join(New())
 	check(t, err, ErrContextInactive)
 	check(t, c.Extend(New()), ErrContextInactive)
-	_, err = config.Provide(c, 1)
+	_, err = c.Provide(1)
 	check(t, err, ErrContextInactive)
 	_, err = c.Effect(func() {})
 	check(t, err, ErrContextInactive)

@@ -2,6 +2,7 @@ package veynu
 
 import (
 	"fmt"
+	"reflect"
 	"runtime"
 	"slices"
 	"sync/atomic"
@@ -16,11 +17,11 @@ type entry struct {
 }
 
 type inner struct {
-	services, changes map[string]weak.Pointer[entry]
+	services, changes map[reflect.Type]weak.Pointer[entry]
 	links             []*link
 }
 
-func (d *inner) service(key string) weak.Pointer[entry] {
+func (d *inner) service(key reflect.Type) weak.Pointer[entry] {
 	if len(d.changes) != 0 {
 		if p, ok := d.changes[key]; ok {
 			return p
@@ -43,7 +44,7 @@ func resolve(p weak.Pointer[entry]) *entry {
 	return e
 }
 
-func (c Context) provide(key string, value any) (Disposable, error) {
+func (c Context) provide(key reflect.Type, value any) (Disposable, error) {
 	if !c.lifetime.lockActive() {
 		return Disposable{}, ErrContextInactive
 	}
@@ -52,7 +53,7 @@ func (c Context) provide(key string, value any) (Disposable, error) {
 	data := s.inner.lock()
 	defer s.inner.unlock()
 	if resolve(data.service(key)) != nil {
-		return Disposable{}, fmt.Errorf("%w: %q", ErrDuplicateService, key)
+		return Disposable{}, fmt.Errorf("%w: %v", ErrDuplicateService, key)
 	}
 	e := &entry{value: value}
 	e.active.Store(true)
@@ -72,23 +73,23 @@ func (c Context) provide(key string, value any) (Disposable, error) {
 	}}), nil
 }
 
-func (s *scope) lookup(name string) (*entry, error) {
+func (s *scope) lookup(key reflect.Type) (*entry, error) {
 	if s == nil {
 		return nil, nil
 	}
-	return s.inner.read().lookup(name)
+	return s.inner.read().lookup(key)
 }
 
-func (data *inner) lookup(name string) (*entry, error) {
+func (data *inner) lookup(key reflect.Type) (*entry, error) {
 retry:
 	var via *link
-	found := resolve(data.service(name))
+	found := resolve(data.service(key))
 	for _, l := range data.links {
 		target := l.target.Value()
 		if target == nil {
 			continue
 		}
-		e := resolve(target.inner.read().service(name))
+		e := resolve(target.inner.read().service(key))
 		if e == nil || !l.active.Load() {
 			continue
 		}
@@ -99,7 +100,7 @@ retry:
 			if via != nil && !via.active.Load() {
 				goto retry
 			}
-			return nil, fmt.Errorf("%w: %q", ErrDuplicateService, name)
+			return nil, fmt.Errorf("%w: %v", ErrDuplicateService, key)
 		}
 		found, via = e, l
 	}
@@ -112,7 +113,7 @@ retry:
 // twice has no effect.
 //
 // Extend returns [ErrContextInactive] if c is inactive or [ErrDuplicateService]
-// without importing anything if distinct local entries share a name.
+// without importing anything if distinct local entries share a declared type.
 func (c Context) Extend(source Context) error {
 	defer runtime.KeepAlive(source)
 	if !c.lifetime.lockActive() {
@@ -128,7 +129,7 @@ func (c Context) Extend(source Context) error {
 }
 
 func (s *snapshot) extend(src *inner) error {
-	sets := [...]map[string]weak.Pointer[entry]{src.services, src.changes}
+	sets := [...]map[reflect.Type]weak.Pointer[entry]{src.services, src.changes}
 	data := s.lock()
 	defer s.unlock()
 	if data.services == nil && !s.servicesShared {
@@ -136,25 +137,25 @@ func (s *snapshot) extend(src *inner) error {
 		return nil
 	}
 	for _, services := range sets {
-		for name, p := range services {
-			current := data.service(name)
+		for key, p := range services {
+			current := data.service(key)
 			if p == current || resolve(p) == nil {
 				continue
 			}
 			if resolve(current) != nil {
-				return fmt.Errorf("%w: %q", ErrDuplicateService, name)
+				return fmt.Errorf("%w: %v", ErrDuplicateService, key)
 			}
 		}
 	}
 	sweep := !s.servicesShared && len(data.services) >= max(8, s.nextSweep)
 	for _, services := range sets {
-		for name, p := range services {
-			if p != data.service(name) && resolve(p) != nil {
+		for key, p := range services {
+			if p != data.service(key) && resolve(p) != nil {
 				if sweep {
 					s.sweep()
 					sweep = false
 				}
-				s.put(name, p)
+				s.put(key, p)
 			}
 		}
 	}
@@ -162,8 +163,9 @@ func (s *snapshot) extend(src *inner) error {
 }
 
 // Join links the scope of c to the scope of other for live lookup. Lookups
-// see changes in other but do not follow its links. They report name conflicts
-// at lookup time. The link holds a weak reference to the target scope.
+// see changes in other but do not follow its links. They report conflicts
+// for the same type at lookup time. The link holds a weak reference to the
+// target scope.
 //
 // Each call registers a separate handle on c. The link lasts until the last
 // registration ends or the target scope disappears. Joining the same scope

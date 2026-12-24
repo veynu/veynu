@@ -54,7 +54,7 @@ jobs:
         go: [stable]
         include:
           - os: ubuntu-latest
-            go: '1.24.x'
+            go: '1.27.x'
     defaults:
       run:
         working-directory: pkg/go

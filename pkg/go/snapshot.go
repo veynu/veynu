@@ -2,6 +2,7 @@ package veynu
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -31,19 +32,19 @@ func (s *snapshot) read() *inner {
 	return &data
 }
 
-func (s *snapshot) writableChanges() map[string]weak.Pointer[entry] {
+func (s *snapshot) writableChanges() map[reflect.Type]weak.Pointer[entry] {
 	if s.changesShared {
 		s.cache.Store(nil)
 		s.data.changes = maps.Clone(s.data.changes)
 		s.changesShared = false
 	}
 	if s.data.changes == nil {
-		s.data.changes = make(map[string]weak.Pointer[entry])
+		s.data.changes = make(map[reflect.Type]weak.Pointer[entry])
 	}
 	return s.data.changes
 }
 
-func (s *snapshot) put(key string, p weak.Pointer[entry]) {
+func (s *snapshot) put(key reflect.Type, p weak.Pointer[entry]) {
 	if s.servicesShared {
 		s.writableChanges()[key] = p
 		if len(s.data.changes) >= min(64, max(8, len(s.data.services)/4)) {
@@ -52,12 +53,12 @@ func (s *snapshot) put(key string, p weak.Pointer[entry]) {
 		return
 	}
 	if s.data.services == nil {
-		s.data.services = make(map[string]weak.Pointer[entry])
+		s.data.services = make(map[reflect.Type]weak.Pointer[entry])
 	}
 	s.data.services[key] = p
 }
 
-func (s *snapshot) remove(key string, p weak.Pointer[entry]) {
+func (s *snapshot) remove(key reflect.Type, p weak.Pointer[entry]) {
 	if s.data.changes[key] == p {
 		if len(s.data.changes) == 1 && s.changesShared {
 			s.cache.Store(nil)
@@ -77,13 +78,13 @@ func (s *snapshot) remove(key string, p weak.Pointer[entry]) {
 	}
 }
 
-func (d *inner) liveServices(removed int) map[string]weak.Pointer[entry] {
+func (d *inner) liveServices(removed int) map[reflect.Type]weak.Pointer[entry] {
 	n := len(d.services) - removed + len(d.changes)
 	if n == 0 {
 		return nil
 	}
-	services := make(map[string]weak.Pointer[entry], n)
-	for _, set := range [...]map[string]weak.Pointer[entry]{d.services, d.changes} {
+	services := make(map[reflect.Type]weak.Pointer[entry], n)
+	for _, set := range [...]map[reflect.Type]weak.Pointer[entry]{d.services, d.changes} {
 		for key, p := range set {
 			if resolve(p) != nil {
 				services[key] = p
@@ -102,7 +103,7 @@ func (s *snapshot) compact() {
 }
 
 func (s *snapshot) sweep() {
-	maps.DeleteFunc(s.data.services, func(_ string, p weak.Pointer[entry]) bool {
+	maps.DeleteFunc(s.data.services, func(_ reflect.Type, p weak.Pointer[entry]) bool {
 		return resolve(p) == nil
 	})
 	s.nextSweep = 2 * len(s.data.services)

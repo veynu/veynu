@@ -1,4 +1,5 @@
-// Package veynu manages named services and cleanup across nested lifetimes.
+// Package veynu manages services keyed by declared type and cleanup across
+// nested lifetimes.
 package veynu
 
 import (

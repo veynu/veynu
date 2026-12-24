@@ -9,7 +9,7 @@ Give each plugin an isolated scope and link it to the app’s shared services. W
 ## Guides
 
 - [Rust](pkg/rust/README.md) (Rust 1.95+)
-- [Go](pkg/go/README.md) (Go 1.24+)
+- [Go](pkg/go/README.md) (Go 1.27.0+)
 
 ## Contributing
 
@@ -17,4 +17,4 @@ Bug reports are welcome through [GitHub Issues](https://github.com/veynu/veynu/i
 
 ## License
 
-Released under the [MIT License](LICENSE).
+[MITNC 1.0 (MIT + NO CLAUDE)](https://github.com/the-shop/mitnc) — see [LICENSE](LICENSE).

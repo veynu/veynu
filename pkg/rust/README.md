@@ -4,7 +4,7 @@ Veynu provides thread-safe service scopes and synchronous resource cleanup in Ru
 
 [![Crates.io](https://img.shields.io/crates/v/veynu.svg)](https://crates.io/crates/veynu)
 [![docs.rs](https://img.shields.io/docsrs/veynu)](https://docs.rs/veynu)
-[![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/veynu/veynu/blob/main/LICENSE)
+[![MITNC 1.0 license](https://img.shields.io/badge/license-MITNC%201.0-blue.svg)](https://github.com/veynu/veynu/blob/main/LICENSE)
 
 [English](https://github.com/veynu/veynu/blob/main/pkg/rust/README.md) | [简体中文](https://github.com/veynu/veynu/blob/main/pkg/rust/README.zh-CN.md) | [Project home](https://github.com/veynu/veynu)
 
@@ -107,4 +107,4 @@ Bug reports are welcome through [GitHub Issues](https://github.com/veynu/veynu/i
 
 ## License
 
-Released under the [MIT License](https://github.com/veynu/veynu/blob/main/LICENSE).
+[MITNC 1.0 (MIT + NO CLAUDE)](https://github.com/the-shop/mitnc) — see [LICENSE](https://github.com/veynu/veynu/blob/main/LICENSE).

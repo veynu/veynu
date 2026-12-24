@@ -2,14 +2,16 @@ package veynu
 
 import (
 	"fmt"
+	"reflect"
+	"runtime"
+	"sync/atomic"
 	"testing"
 )
 
 func BenchmarkGet(b *testing.B) {
-	const key = Service[int]("bench")
 	provider := New()
 	defer provider.Dispose()
-	if _, err := key.Provide(provider, 1); err != nil {
+	if _, err := provider.Provide(1); err != nil {
 		b.Fatal(err)
 	}
 
@@ -17,7 +19,7 @@ func BenchmarkGet(b *testing.B) {
 		b.Run(name+"/Serial", func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if v, ok, err := key.Get(ctx); err != nil || !ok || v != 1 {
+				if v, ok, err := ctx.Get[int](); err != nil || !ok || v != 1 {
 					b.Fatalf("Get = (%d, %t, %v)", v, ok, err)
 				}
 			}
@@ -26,7 +28,7 @@ func BenchmarkGet(b *testing.B) {
 			b.ReportAllocs()
 			b.RunParallel(func(pb *testing.PB) {
 				for pb.Next() {
-					if v, ok, err := key.Get(ctx); err != nil || !ok || v != 1 {
+					if v, ok, err := ctx.Get[int](); err != nil || !ok || v != 1 {
 						b.Errorf("Get = (%d, %t, %v)", v, ok, err)
 						return
 					}
@@ -51,17 +53,29 @@ func benchmarkContext(b *testing.B, count int) Context {
 			b.Error(err)
 		}
 	})
-	for i := range count {
-		key := Service[int](fmt.Sprintf("resident-%d", i))
-		if _, err := key.Provide(ctx, i); err != nil {
+	if count > 0 {
+		if _, err := ctx.Provide(1); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for i := 1; i < count; i++ {
+		if _, err := ctx.provide(paddingType(i), nil); err != nil {
 			b.Fatal(err)
 		}
 	}
 	return ctx
 }
 
-func provideDispose(ctx Context, key Service[int]) error {
-	d, err := key.Provide(ctx, 1)
+type transient int
+
+func provideDispose(ctx Context, key reflect.Type) error {
+	var d Disposable
+	var err error
+	if key == nil {
+		d, err = ctx.Provide(transient(1))
+	} else {
+		d, err = ctx.provide(key, box[transient]{1})
+	}
 	if err != nil {
 		return err
 	}
@@ -74,16 +88,15 @@ func BenchmarkHas(b *testing.B) {
 }
 
 func benchmarkHas[T any](b *testing.B) {
-	key := Service[T]("bench")
 	ctx := New()
 	defer ctx.Dispose()
 	var value T
-	if _, err := key.Provide(ctx, value); err != nil {
+	if _, err := ctx.Provide(value); err != nil {
 		b.Fatal(err)
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		if ok, err := key.Has(ctx); err != nil || !ok {
+		if ok, err := ctx.Has[T](); err != nil || !ok {
 			b.Fatalf("Has = (%t, %v)", ok, err)
 		}
 	}
@@ -93,7 +106,7 @@ func BenchmarkProvideDispose(b *testing.B) {
 	ctx := benchmarkContext(b, 0)
 	b.ReportAllocs()
 	for b.Loop() {
-		if err := provideDispose(ctx, "transient"); err != nil {
+		if err := provideDispose(ctx, nil); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -137,9 +150,9 @@ func BenchmarkFork(b *testing.B) {
 }
 
 func BenchmarkMixed(b *testing.B) {
-	batch := func(ctx Context, key Service[int]) error {
+	batch := func(ctx Context, key reflect.Type) error {
 		for range 99 {
-			if v, ok, err := Service[int]("resident-1").Get(ctx); err != nil || !ok || v != 1 {
+			if v, ok, err := ctx.Get[int](); err != nil || !ok || v != 1 {
 				return fmt.Errorf("Get = (%d, %t, %v)", v, ok, err)
 			}
 		}
@@ -151,7 +164,7 @@ func BenchmarkMixed(b *testing.B) {
 				ctx := benchmarkContext(b, count)
 				b.ReportAllocs()
 				for b.Loop() {
-					if err := batch(ctx, "transient"); err != nil {
+					if err := batch(ctx, nil); err != nil {
 						b.Fatal(err)
 					}
 				}
@@ -159,9 +172,14 @@ func BenchmarkMixed(b *testing.B) {
 			b.Run("Parallel", func(b *testing.B) {
 				ctx := benchmarkContext(b, count)
 				b.ReportAllocs()
+				keys := make([]reflect.Type, runtime.GOMAXPROCS(0))
+				for i := range keys {
+					keys[i] = reflect.ArrayOf(i, reflect.TypeFor[transient]())
+				}
+				var worker atomic.Int64
 				b.ResetTimer()
 				b.RunParallel(func(pb *testing.PB) {
-					key := Service[int](fmt.Sprintf("transient-%p", pb))
+					key := keys[worker.Add(1)-1]
 					for pb.Next() {
 						if err := batch(ctx, key); err != nil {
 							b.Error(err)

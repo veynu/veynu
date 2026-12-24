@@ -4,7 +4,7 @@ Veynu 为 Rust 提供线程安全的服务作用域和同步资源清理机制�
 
 [![Crates.io](https://img.shields.io/crates/v/veynu.svg)](https://crates.io/crates/veynu)
 [![docs.rs](https://img.shields.io/docsrs/veynu)](https://docs.rs/veynu)
-[![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/veynu/veynu/blob/main/LICENSE)
+[![MITNC 1.0 license](https://img.shields.io/badge/license-MITNC%201.0-blue.svg)](https://github.com/veynu/veynu/blob/main/LICENSE)
 
 [English](https://github.com/veynu/veynu/blob/main/pkg/rust/README.md) | [简体中文](https://github.com/veynu/veynu/blob/main/pkg/rust/README.zh-CN.md) | [项目首页](https://github.com/veynu/veynu/blob/main/README.zh-CN.md)
 
@@ -107,4 +107,4 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 ## 许可证
 
-基于 [MIT License](https://github.com/veynu/veynu/blob/main/LICENSE) 发布。
+[MITNC 1.0 (MIT + NO CLAUDE)](https://github.com/the-shop/mitnc)，详见 [LICENSE](https://github.com/veynu/veynu/blob/main/LICENSE)。

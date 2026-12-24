@@ -1,6 +1,7 @@
 package veynu
 
 import (
+	"reflect"
 	"runtime"
 	"sync"
 	"testing"
@@ -24,7 +25,7 @@ func TestConcurrentRegistration(t *testing.T) {
 	start := make(chan struct{})
 	results := make(chan error, 16)
 	for i := range cap(results) {
-		go func() { <-start; _, err := config.Provide(c, i); results <- err }()
+		go func() { <-start; _, err := c.Provide(i); results <- err }()
 	}
 	close(start)
 	wins := 0
@@ -35,7 +36,7 @@ func TestConcurrentRegistration(t *testing.T) {
 			check(t, err, ErrDuplicateService)
 		}
 	}
-	if wins != 1 || !must(config.Has(c)) {
+	if wins != 1 || !must(c.Has[int]()) {
 		t.Fatal(wins)
 	}
 }
@@ -158,8 +159,8 @@ func TestReciprocalExtend(t *testing.T) {
 	a, b := New(), New()
 	defer runtime.KeepAlive(a)
 	defer runtime.KeepAlive(b)
-	must(config.Provide(a, 1))
-	must(marker.Provide(b, true))
+	must(a.Provide(1))
+	must(b.Provide(true))
 	start := make(chan struct{})
 	done := make(chan error, 2)
 	go func() { <-start; done <- a.Extend(b) }()
@@ -169,7 +170,7 @@ func TestReciprocalExtend(t *testing.T) {
 		check(t, waitFor(t, done), nil)
 	}
 	for _, c := range []Context{a, b} {
-		if must(config.Require(c)) != 1 || !must(marker.Require(c)) {
+		if must(c.Require[int]()) != 1 || !must(c.Require[bool]()) {
 			t.Fatal("missing extended service")
 		}
 	}
@@ -179,7 +180,7 @@ func TestUnregisterAcrossViews(t *testing.T) {
 	source, viewer := New(), New()
 	defer runtime.KeepAlive(source)
 	defer runtime.KeepAlive(viewer)
-	d := must(config.Provide(source, 1))
+	d := must(source.Provide(1))
 	must(viewer.Join(source))
 	snapshot := must(source.Fork())
 	var wg sync.WaitGroup
@@ -189,7 +190,7 @@ func TestUnregisterAcrossViews(t *testing.T) {
 			defer wg.Done()
 			for range 100 {
 				link := must(viewer.Join(source))
-				_, _, err := config.Get(viewer)
+				_, _, err := viewer.Get[int]()
 				check(t, err, nil)
 				check(t, link.Dispose(), nil)
 			}
@@ -198,7 +199,7 @@ func TestUnregisterAcrossViews(t *testing.T) {
 	check(t, d.Dispose(), nil)
 	wg.Wait()
 	for _, c := range []Context{source, viewer, snapshot} {
-		if must(config.Has(c)) {
+		if must(c.Has[int]()) {
 			t.Fatal("stale entry")
 		}
 	}
@@ -208,29 +209,28 @@ func TestLookupAfterFinalUnlink(t *testing.T) {
 	viewer, target := New(), New()
 	defer runtime.KeepAlive(viewer)
 	defer runtime.KeepAlive(target)
-	must(marker.Provide(viewer, true))
+	must(viewer.Provide(true))
 	first := must(viewer.Join(target))
 	old := viewer.scope.inner.read()
 	second := must(viewer.Join(target))
 	check(t, first.Dispose(), nil)
-	must(config.Provide(target, 1))
-	if must(old.lookup(string(config))) == nil {
+	must(target.Provide(1))
+	if must(old.lookup(reflect.TypeFor[int]())) == nil {
 		t.Fatal("remaining join lost")
 	}
 	check(t, second.Dispose(), nil)
-	must(marker.Provide(target, false))
-	const late Service[int] = "late"
-	must(late.Provide(target, 2))
-	if must(old.lookup(string(late))) != nil {
+	must(target.Provide(false))
+	must(target.Provide[int64](2))
+	if must(old.lookup(reflect.TypeFor[int64]())) != nil {
 		t.Fatal("registration after unlink visible through old snapshot")
 	}
 	must(viewer.Join(target))
-	if must(old.lookup(string(config))) != nil || must(old.lookup(string(marker))) != resolve(old.service(string(marker))) {
+	if must(old.lookup(reflect.TypeFor[int]())) != nil || must(old.lookup(reflect.TypeFor[bool]())) != resolve(old.service(reflect.TypeFor[bool]())) {
 		t.Fatal("removed link visible through old snapshot")
 	}
-	if must(config.Require(viewer)) != 1 {
+	if must(viewer.Require[int]()) != 1 {
 		t.Fatal("rejoin lost")
 	}
-	_, _, err := marker.Get(viewer)
+	_, _, err := viewer.Get[bool]()
 	check(t, err, ErrDuplicateService)
 }

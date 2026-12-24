@@ -7,9 +7,6 @@ import (
 	"unsafe"
 )
 
-const config Service[int] = "config"
-const marker Service[bool] = "marker"
-
 func must[T any](v T, err error) T {
 	if err != nil {
 		panic(err)
@@ -27,43 +24,43 @@ func check(t *testing.T, err, want error) {
 func TestRootsAndRegistration(t *testing.T) {
 	a, b := New(), New()
 	clone := a
-	d := must(config.Provide(a, 1))
-	must(config.Provide(b, 2))
-	if clone != a || a == b || must(config.Require(clone)) != 1 || must(config.Require(b)) != 2 {
+	d := must(a.Provide(1))
+	must(b.Provide(2))
+	if clone != a || a == b || must(clone.Require[int]()) != 1 || must(b.Require[int]()) != 2 {
 		t.Fatal("root identity or lookup")
 	}
-	_, err := config.Provide(clone, 3)
+	_, err := clone.Provide(3)
 	check(t, err, ErrDuplicateService)
-	if err.Error() != `veynu: duplicate service: "config"` {
+	if err.Error() != `veynu: duplicate service: int` {
 		t.Fatal(err)
 	}
 	check(t, d.Dispose(), nil)
-	if must(config.Has(a)) || !must(config.Has(b)) {
+	if must(a.Has[int]()) || !must(b.Has[int]()) {
 		t.Fatal("unregistration")
 	}
-	_, err = config.Require(a)
+	_, err = a.Require[int]()
 	check(t, err, ErrMissingService)
-	if err.Error() != `veynu: missing service: "config"` {
+	if err.Error() != `veynu: missing service: int` {
 		t.Fatal(err)
 	}
 }
 
 func TestChildIsolateFork(t *testing.T) {
 	c := New()
-	must(config.Provide(c, 1))
+	must(c.Provide(1))
 	child := must(c.Child())
 	isolated := must(c.Isolate())
 	fork := must(c.Fork())
-	must(marker.Provide(child, true))
-	if child == c || !must(marker.Has(c)) || must(marker.Has(fork)) || must(config.Has(isolated)) || must(config.Require(fork)) != 1 {
+	must(child.Provide(true))
+	if child == c || !must(c.Has[bool]()) || must(fork.Has[bool]()) || must(isolated.Has[int]()) || must(fork.Require[int]()) != 1 {
 		t.Fatal("scope visibility")
 	}
 	check(t, child.Dispose(), nil)
-	if must(marker.Has(c)) || !must(config.Has(child)) {
+	if must(c.Has[bool]()) || !must(child.Has[int]()) {
 		t.Fatal("child cleanup or disposed lookup")
 	}
 	check(t, c.Dispose(), nil)
-	if !isolated.IsDisposed() || !fork.IsDisposed() || must(config.Has(fork)) {
+	if !isolated.IsDisposed() || !fork.IsDisposed() || must(fork.Has[int]()) {
 		t.Fatal("parent cleanup")
 	}
 }
@@ -76,35 +73,35 @@ func TestJoinAndExtend(t *testing.T) {
 	first := must(a.Join(b))
 	again := must(a.Join(b))
 	must(b.Join(c))
-	must(marker.Provide(c, true))
-	d := must(config.Provide(b, 1))
-	if must(marker.Has(a)) || !must(marker.Has(b)) || must(config.Require(a)) != 1 || must(config.Has(must(a.Fork()))) {
+	must(c.Provide(true))
+	d := must(b.Provide(1))
+	if must(a.Has[bool]()) || !must(b.Has[bool]()) || must(a.Require[int]()) != 1 || must(must(a.Fork()).Has[int]()) {
 		t.Fatal("direct scope visibility")
 	}
 	check(t, first.Dispose(), nil)
-	if !must(config.Has(a)) {
+	if !must(a.Has[int]()) {
 		t.Fatal("lost repeated link")
 	}
 	check(t, a.Extend(b), nil)
 	check(t, a.Extend(b), nil)
 	check(t, a.Extend(a), nil)
-	if must(config.Require(a)) != 1 || must(marker.Has(a)) {
+	if must(a.Require[int]()) != 1 || must(a.Has[bool]()) {
 		t.Fatal("snapshot identity")
 	}
 	check(t, d.Dispose(), nil)
-	must(config.Provide(b, 2))
-	if must(config.Require(a)) != 2 {
+	must(b.Provide(2))
+	if must(a.Require[int]()) != 2 {
 		t.Fatal("live link")
 	}
-	local := must(config.Provide(a, 3))
-	_, err := config.Has(a)
+	local := must(a.Provide(3))
+	_, err := a.Has[int]()
 	check(t, err, ErrDuplicateService)
 	check(t, again.Dispose(), nil)
-	if must(config.Require(a)) != 3 {
+	if must(a.Require[int]()) != 3 {
 		t.Fatal("unlink")
 	}
 	check(t, local.Dispose(), nil)
-	if must(config.Has(a)) {
+	if must(a.Has[int]()) {
 		t.Fatal("snapshot followed replacement")
 	}
 	check(t, a.Dispose(), nil)
@@ -116,37 +113,41 @@ func TestJoinAndExtend(t *testing.T) {
 func TestExtendConflict(t *testing.T) {
 	a, b := New(), New()
 	defer runtime.KeepAlive(b)
-	must(config.Provide(a, 1))
-	must(config.Provide(b, 2))
-	must(marker.Provide(b, true))
+	must(a.Provide(1))
+	must(b.Provide(2))
+	must(b.Provide(true))
 	check(t, a.Extend(b), ErrDuplicateService)
-	if must(marker.Has(a)) || must(config.Require(a)) != 1 || !must(marker.Has(b)) {
+	if must(a.Has[bool]()) || must(a.Require[int]()) != 1 || !must(b.Has[bool]()) {
 		t.Fatal("partial extend")
 	}
 }
 
 func TestDeclaredType(t *testing.T) {
 	c := New()
-	const anyConfig Service[any] = "config"
-	d := must(anyConfig.Provide(c, 1))
-	if must(config.Has(c)) || must(anyConfig.Require(c)) != 1 {
+	d := must(c.Provide[any](1))
+	if must(c.Has[int]()) || must(c.Require[any]()) != 1 {
 		t.Fatal("dynamic type matched")
 	}
-	_, err := config.Provide(c, 2)
+	must(c.Provide(2))
+	_, err := c.Provide(3)
 	check(t, err, ErrDuplicateService)
 	check(t, d.Dispose(), nil)
-	must(anyConfig.Provide(c, nil))
-	if v, ok, err := anyConfig.Get(c); v != nil || !ok || err != nil {
+	must(c.Provide((*int)(nil)))
+	if v, ok, err := c.Get[*int](); v != nil || !ok || err != nil {
+		t.Fatal(v, ok, err)
+	}
+	must(c.Provide[any](nil))
+	if v, ok, err := c.Get[any](); v != nil || !ok || err != nil {
 		t.Fatal(v, ok, err)
 	}
 	other := New()
 	defer runtime.KeepAlive(other)
-	must(config.Provide(other, 1))
+	must(other.Provide(1))
 	must(c.Join(other))
-	_, err = config.Require(c)
+	_, err = c.Require[int]()
 	check(t, err, ErrDuplicateService)
 	check(t, other.Dispose(), nil)
-	if must(config.Has(c)) {
+	if must(c.Require[int]()) != 2 || !must(c.Has[any]()) {
 		t.Fatal("wrong type")
 	}
 }
@@ -171,17 +172,17 @@ func TestWeakOwnership(t *testing.T) {
 		target := New()
 		defer runtime.KeepAlive(target)
 		w = target.Downgrade()
-		handle = must(config.Provide(target, 1))
+		handle = must(target.Provide(1))
 		must(target.Effect(func() { t.Error("GC ran cleanup") }))
 		must(viewer.Join(target))
 		check(t, snapshot.Extend(target), nil)
-		if !must(config.Has(viewer)) || !must(config.Has(snapshot)) {
+		if !must(viewer.Has[int]()) || !must(snapshot.Has[int]()) {
 			t.Fatal("target missing")
 		}
 	}()
 	for range 10 {
 		runtime.GC()
-		if _, ok := w.Upgrade(); !ok && handle.IsDisposed() && !must(config.Has(viewer)) && !must(config.Has(snapshot)) {
+		if _, ok := w.Upgrade(); !ok && handle.IsDisposed() && !must(viewer.Has[int]()) && !must(snapshot.Has[int]()) {
 			return
 		}
 	}
@@ -206,12 +207,12 @@ func TestSharedScopeLinkOwner(t *testing.T) {
 	defer runtime.KeepAlive(target)
 	child := must(owner.Child())
 	link := must(child.Join(target))
-	must(config.Provide(target, 7))
-	if must(config.Require(owner)) != 7 {
+	must(target.Provide(7))
+	if must(owner.Require[int]()) != 7 {
 		t.Fatal("shared link missing")
 	}
 	check(t, child.Dispose(), nil)
-	if !link.IsDisposed() || must(config.Has(owner)) || !must(config.Has(target)) {
+	if !link.IsDisposed() || must(owner.Has[int]()) || !must(target.Has[int]()) {
 		t.Fatal("shared link cleanup")
 	}
 }
@@ -219,7 +220,7 @@ func TestSharedScopeLinkOwner(t *testing.T) {
 func TestZeroValues(t *testing.T) {
 	var c Context
 	var d Disposable
-	if unsafe.Sizeof(c) != 2*unsafe.Sizeof(uintptr(0)) || !c.IsDisposed() || c.IsActive() || !d.IsDisposed() || must(config.Has(c)) {
+	if unsafe.Sizeof(c) != 2*unsafe.Sizeof(uintptr(0)) || !c.IsDisposed() || c.IsActive() || !d.IsDisposed() || must(c.Has[int]()) {
 		t.Fatal("zero values or context size")
 	}
 	if _, ok := c.Downgrade().Upgrade(); ok {
@@ -227,7 +228,7 @@ func TestZeroValues(t *testing.T) {
 	}
 	check(t, c.Dispose(), nil)
 	check(t, d.Dispose(), nil)
-	_, err := config.Require(c)
+	_, err := c.Require[int]()
 	check(t, err, ErrMissingService)
 	assertInactive(t, c)
 }
