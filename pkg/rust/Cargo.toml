@@ -6,7 +6,7 @@ rust-version = "1.95"
 license-file = "../../LICENSE"
 repository = "https://github.com/veynu/veynu"
 description = "A lightweight, thread-safe Rust library for scope isolation and resource lifecycle management, independent of any async runtime."
-readme = "../../README.md"
+readme = "README.md"
 
 [features]
 default = []

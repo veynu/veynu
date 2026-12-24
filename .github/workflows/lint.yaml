@@ -1,0 +1,63 @@
+name: Lint
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust
+        uses: puniyu/setup-rust@e2873771cc1a9627dd5b14e5cd345fd39abf59c0 # main
+        with:
+          components: rustfmt clippy
+
+      - name: Format
+        shell: bash
+        run: |
+          cargo fmt --all -- --check
+
+      - name: Clippy
+        shell: bash
+        run: |
+          cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+  go:
+    name: Go lint
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pkg/go
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Format
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then
+            gofmt -d .
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...

@@ -1,5 +1,5 @@
 {
-  "gitSiteUrl": "https://github.com/veynu/veynu/",
+  "gitSiteUrl": "https://github.com/veynu/veynu",
   "changeTags": {
     "feat": "New Features",
     "enhance": "Enhancements",
@@ -13,6 +13,7 @@
   "defaultChangeTag": "changes",
   "pkgManagers": {
     "rust": {
+      "releaseTag": "pkg/rust/v${ pkgFile.version }",
       "version": true,
       "postversion": {
         "command": "cargo update --workspace -q",
@@ -52,12 +53,24 @@
           5000
         ]
       }
+    },
+    "go": {
+      "releaseTag": "pkg/go/v${ pkgFile.version }",
+      "version": true,
+      "getPublishedVersion": "git tag --list pkg/go/v${ pkgFile.version } | cut -c9-",
+      "publish": "go test ./..."
     }
   },
   "packages": {
     "veynu": {
       "path": "pkg/rust",
+      "packageFileName": "Cargo.toml",
       "manager": "rust"
+    },
+    "veynu-go": {
+      "path": "pkg/go",
+      "packageFileName": "VERSION",
+      "manager": "go"
     }
   }
 }

@@ -19,12 +19,14 @@ pub(crate) struct Scope {
 struct Inner {
     services: HashMap<SmolStr, Weak<Entry>>,
     links: EcoVec<Link>,
+    next_sweep: usize,
 }
 
 #[derive(Clone)]
 struct Link {
     target: Weak<Scope>,
     count: usize,
+    active: Arc<AtomicBool>,
 }
 
 struct Entry {
@@ -33,6 +35,45 @@ struct Entry {
 }
 
 impl Inner {
+    fn resolve(&self, name: &SmolStr) -> Result<Option<Arc<Entry>>> {
+        'retry: loop {
+            let mut via: Option<&Link> = None;
+            let mut found = self.services.get(name).and_then(Entry::resolve);
+
+            for link in &self.links {
+                let Some(scope) = link.target.upgrade() else {
+                    continue;
+                };
+                let snapshot = scope.inner.read();
+                let Some(weak) = snapshot.services.get(name) else {
+                    continue;
+                };
+                if found
+                    .as_ref()
+                    .is_some_and(|entry| Arc::as_ptr(entry) == weak.as_ptr())
+                {
+                    continue;
+                }
+                let Some(entry) = Entry::resolve(weak) else {
+                    continue;
+                };
+                if !link.active.load(Ordering::Acquire) {
+                    continue;
+                }
+                if found.as_ref().is_some_and(|entry| entry.is_active()) {
+                    if via.is_some_and(|prior| !prior.active.load(Ordering::Acquire)) {
+                        continue 'retry;
+                    }
+                    return Err(Error::DuplicateService(name.clone()));
+                }
+                found = Some(entry);
+                via = Some(link);
+            }
+
+            return Ok(found);
+        }
+    }
+
     fn link(&mut self, target: &Weak<Scope>) {
         if let Some(i) = self
             .links
@@ -44,6 +85,7 @@ impl Inner {
             self.links.push(Link {
                 target: target.clone(),
                 count: 1,
+                active: Arc::new(AtomicBool::new(true)),
             });
         }
     }
@@ -56,8 +98,11 @@ impl Inner {
             .expect("registered target must remain linked until disposal");
         if self.links[i].count > 1 {
             self.links.make_mut()[i].count -= 1;
-        } else if self.links.len() == 1 {
-            self.links = EcoVec::new();
+            return;
+        }
+        self.links[i].active.store(false, Ordering::Release);
+        if self.links.len() == 1 {
+            self.links.clear();
         } else {
             self.links.remove(i);
         }
@@ -81,32 +126,14 @@ impl Scope {
         name: &SmolStr,
         map: impl FnOnce(&Arc<S>) -> T,
     ) -> Result<Option<T>> {
-        let inner = self.inner.read();
-        let mut found = inner.services.get(name).and_then(Entry::resolve);
-
-        for link in &inner.links {
-            let Some(scope) = link.target.upgrade() else {
-                continue;
-            };
-            let snapshot = scope.inner.read();
-            let Some(weak) = snapshot.services.get(name) else {
-                continue;
-            };
-            if found
-                .as_ref()
-                .is_some_and(|entry| Arc::as_ptr(entry) == weak.as_ptr())
-            {
-                continue;
+        let found = {
+            let inner = self.inner.read();
+            if inner.links.is_empty() {
+                inner.services.get(name).and_then(Entry::resolve)
+            } else {
+                inner.resolve(name)?
             }
-            let Some(entry) = Entry::resolve(weak) else {
-                continue;
-            };
-            if found.as_ref().is_some_and(|entry| entry.is_active()) {
-                return Err(Error::DuplicateService(name.clone()));
-            }
-            found = Some(entry);
-        }
-
+        };
         Ok(found.and_then(|entry| entry.value.downcast_ref::<Arc<S>>().map(map)))
     }
 
@@ -179,6 +206,10 @@ impl Scope {
             })
             .collect::<Result<Vec<_>>>()?;
         if !pending.is_empty() {
+            if inner.services.len() >= inner.next_sweep.max(8) {
+                inner.services.retain(|_, weak| is_active(weak));
+                inner.next_sweep = inner.services.len() * 2;
+            }
             inner.services.extend(pending);
         }
         Ok(())
@@ -226,5 +257,88 @@ impl Scope {
                 inner.services.remove(&cleanup_name);
             }
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Item;
+
+    impl Service for Item {
+        fn name() -> SmolStr {
+            "item".into()
+        }
+    }
+
+    #[test]
+    fn old_snapshot_loses_final_join_permanently() {
+        let lifetime = Arc::new(Lifetime::default());
+        let viewer = Arc::new(Scope::default());
+        let target = Arc::new(Scope::default());
+        let first = viewer.join(&target, &lifetime).unwrap();
+        let old = viewer.inner.read();
+        let second = viewer.join(&target, &lifetime).unwrap();
+        first.dispose().unwrap();
+        let original = target.provide(&lifetime, Arc::new(Item)).unwrap();
+        assert!(old.resolve(&Item::name()).unwrap().is_some());
+        original.dispose().unwrap();
+        second.dispose().unwrap();
+        let _new = target.provide(&lifetime, Arc::new(Item)).unwrap();
+        assert!(old.resolve(&Item::name()).unwrap().is_none());
+        let _again = viewer.join(&target, &lifetime).unwrap();
+        assert!(
+            viewer
+                .inner
+                .read()
+                .resolve(&Item::name())
+                .unwrap()
+                .is_some()
+        );
+        assert!(old.resolve(&Item::name()).unwrap().is_none());
+    }
+
+    #[test]
+    fn disposed_join_cannot_create_snapshot_conflict() {
+        let lifetime = Arc::new(Lifetime::default());
+        let viewer = Arc::new(Scope::default());
+        let left = Arc::new(Scope::default());
+        let right = Arc::new(Scope::default());
+        let link = viewer.join(&left, &lifetime).unwrap();
+        let _other = viewer.join(&right, &lifetime).unwrap();
+        let old = viewer.inner.read();
+        link.dispose().unwrap();
+        let _left = left.provide(&lifetime, Arc::new(Item)).unwrap();
+        let _right = right.provide(&lifetime, Arc::new(Item)).unwrap();
+        assert!(old.resolve(&Item::name()).unwrap().is_some());
+    }
+
+    #[test]
+    fn unread_imports_bound_expired_names() {
+        let lifetime = Arc::new(Lifetime::default());
+        let viewer = Scope::default();
+        let live = Arc::new(Scope::default());
+        let _item = live.provide(&lifetime, Arc::new(Item)).unwrap();
+        viewer.extend(&live, &lifetime).unwrap();
+        let old = viewer.inner.read();
+        for i in 0..1000 {
+            let source = Scope::default();
+            let entry = Arc::new(Entry {
+                active: AtomicBool::new(true),
+                value: Box::new(()),
+            });
+            source
+                .inner
+                .write()
+                .services
+                .insert(i.to_string().into(), Arc::downgrade(&entry));
+            viewer.extend(&source, &lifetime).unwrap();
+        }
+        let current = viewer.inner.read();
+        assert_eq!(old.services.len(), 1);
+        assert!(current.resolve(&Item::name()).unwrap().is_some());
+        let expired = current.services.len() - 1;
+        assert!(expired <= 7);
     }
 }
