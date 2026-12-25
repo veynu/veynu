@@ -45,7 +45,7 @@ jobs:
           cache: false
 
       - name: Covector
-        uses: puniyu/covector-action@aee9e71c0b60a4e3df1a2d77323d3438eea1246c # v0.3.0
+        uses: puniyu/covector-action@cfff73f00d063386418a2794be709acf60f9db4d # v0.3.1
         with:
           token: ${{ steps.app-token.outputs.token }}
         env:
