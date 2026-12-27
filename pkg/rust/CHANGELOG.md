@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.0]
+
+### Breaking Changes
+
+- [`3ee0293`](https://github.com/veynu/veynu/commit/3ee0293e37bbe1ec114d72c8990e395b46ac26fd) Remove `Disposable::is_disposed`. There is no replacement for querying an individual registration’s state. To cancel a registration, call `Disposable::dispose` directly. Repeated cancellation succeeds even during teardown.
+
 ## [0.5.0]
 
 ### Breaking Changes
