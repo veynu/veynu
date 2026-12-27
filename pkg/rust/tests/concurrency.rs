@@ -248,7 +248,6 @@ fn unfinished_setup_and_immediate_cleanup_each_block_disposal() {
                         handle.dispose().unwrap();
                     }
                     setup();
-                    assert!(handle.is_disposed());
                     handle.dispose().unwrap();
                     move || {
                         handle.dispose().unwrap();
@@ -268,7 +267,7 @@ fn unfinished_setup_and_immediate_cleanup_each_block_disposal() {
             assert!(log.try_recv().is_err());
             finish_cleanup.send(()).unwrap();
             let handle = worker.join().unwrap().unwrap();
-            assert!(handle.is_disposed());
+            handle.dispose().unwrap();
             ctx.dispose().unwrap();
             assert_eq!(ctx.state(), State::Disposed);
             assert_eq!(ran.load(Ordering::SeqCst), 2);
@@ -333,12 +332,10 @@ fn committed_cleanup_reenters_and_excludes_cloned_handles() {
         let clone = handle.clone();
         let worker = thread::spawn(move || clone.dispose());
         wait(&started);
-        assert!(!handle.is_disposed());
         assert!(busy(handle.dispose()));
         assert_disposing(&ctx);
         release.send(()).unwrap();
         worker.join().unwrap().unwrap();
-        assert!(handle.is_disposed());
         handle.dispose().unwrap();
         ctx.dispose().unwrap();
         assert_eq!(ran.load(Ordering::SeqCst), 1);

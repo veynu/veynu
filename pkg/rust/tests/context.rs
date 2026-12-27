@@ -207,8 +207,8 @@ fn join_link_is_weak_and_removed_on_dispose() {
     assert_eq!(holder.require::<Config>().unwrap().0, 7);
     let clone = holder.clone();
     holder.dispose().unwrap();
-    assert!(holder_link.is_disposed());
     assert!(!clone.has::<Config>().unwrap());
+    holder_link.dispose().unwrap();
     drop(retained_link);
     retained.dispose().unwrap();
     owner.dispose().unwrap();

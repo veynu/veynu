@@ -119,13 +119,6 @@ impl Lifetime {
         Ok(handle)
     }
 
-    pub(crate) fn slot_disposed(&self, key: Key) -> bool {
-        matches!(
-            self.inner.lock().slots.get(key),
-            None | Some(Slot::Cancelled)
-        )
-    }
-
     pub(crate) fn dispose_slot(&self, key: Key) -> Result<()> {
         let mut inner = self.inner.lock();
         let active = inner.state.is_active();

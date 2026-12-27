@@ -91,7 +91,7 @@ Call `Context::dispose` explicitly to run cleanups in reverse registration order
 
 Both `Disposable::dispose` and `Context::dispose` can cancel a reservation without waiting for setup. If cancellation or context teardown wins, `effect_with` runs the returned cleanup immediately, exactly once, and returns a spent handle. A setup panic propagates and rolls back only the reservation. Registrations made inside setup remain independent.
 
-`Disposable::is_disposed` becomes `true` when the registration is cancelled or removed, or when its owning Lifetime is dropped. Repeated cancellation succeeds even during teardown. While a committed effect’s cleanup is running, the effect still counts as registered and `is_disposed` returns `false`. This does not guarantee that the resource is still usable.
+Repeated cancellation succeeds even during teardown.
 
 `Context::dispose` succeeds and the context reaches `Disposed` only after all setup and cleanup callbacks in the context and its descendants have ended. Disposal does not wait for external callbacks or background tasks unless the registered cleanup waits for them.
 

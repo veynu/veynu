@@ -24,10 +24,7 @@ pub struct Disposable {
 
 impl fmt::Debug for Disposable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let disposed = self.is_disposed();
-        f.debug_struct("Disposable")
-            .field("disposed", &disposed)
-            .finish()
+        f.debug_struct("Disposable").finish_non_exhaustive()
     }
 }
 
@@ -35,15 +32,6 @@ impl Disposable {
     #[inline]
     pub(crate) const fn new(lifetime: Weak<Lifetime>, key: Key) -> Self {
         Self { lifetime, key }
-    }
-
-    /// Returns whether the registration was cancelled, removed, or lost its owner.
-    /// Cancellation counts immediately, even during setup or its immediate
-    /// cleanup. A committed effect counts only once its cleanup ends.
-    pub fn is_disposed(&self) -> bool {
-        self.lifetime
-            .upgrade()
-            .is_none_or(|lifetime| lifetime.slot_disposed(self.key))
     }
 
     /// Cancels a pending registration without interrupting setup, or runs a

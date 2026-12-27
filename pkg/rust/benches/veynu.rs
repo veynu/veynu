@@ -167,11 +167,6 @@ fn effect_benches(c: &mut Criterion) {
             .expect("effect_with")
         });
     });
-    group.bench_function("is_disposed", |b| {
-        let disposable = ctx.effect(|| {}).expect("effect");
-        b.iter(|| black_box(disposable.is_disposed()));
-        disposable.dispose().expect("dispose");
-    });
     group.throughput(Throughput::Elements(1024));
     group.bench_function("batch", |b| {
         b.iter(|| {

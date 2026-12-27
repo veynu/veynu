@@ -230,7 +230,7 @@ impl Context {
     ///     handle.dispose().unwrap();
     ///     || println!("cancelled during setup")
     /// })?;
-    /// assert!(handle.is_disposed());
+    /// handle.dispose()?;
     /// # Ok::<(), veynu::Error>(())
     /// ```
     pub fn effect_with<F, D>(&self, setup: F) -> Result<Disposable>

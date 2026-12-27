@@ -167,14 +167,11 @@ fn self_cancel_runs_cleanup_once_before_effect_with_returns() {
     let log = Arc::new(Mutex::new(Vec::new()));
     let handle = ctx
         .effect_with(|handle| {
-            assert!(!handle.is_disposed());
             handle.dispose().unwrap();
-            assert!(handle.is_disposed());
             handle.dispose().unwrap();
             push(&log, "immediate")
         })
         .unwrap();
-    assert!(handle.is_disposed());
     assert_eq!(*log.lock().unwrap(), ["immediate"]);
     handle.dispose().unwrap();
     ctx.dispose().unwrap();
@@ -193,13 +190,10 @@ fn setup_panic_leaves_escaped_handle_inert_after_slot_reuse() {
     }));
     assert!(result.is_err());
     let stale = escaped.unwrap();
-    assert!(stale.is_disposed());
     let log = Arc::new(Mutex::new(Vec::new()));
-    let live = ctx.effect_with(|_| push(&log, "live")).unwrap();
+    ctx.effect_with(|_| push(&log, "live")).unwrap();
     stale.dispose().unwrap();
-    assert!(!live.is_disposed());
     assert!(log.lock().unwrap().is_empty());
     ctx.dispose().unwrap();
-    assert!(live.is_disposed());
     assert_eq!(*log.lock().unwrap(), ["live"]);
 }
