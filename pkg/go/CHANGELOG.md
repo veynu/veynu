@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.0]
+
+### Breaking Changes
+
+- [`d524a2e`](https://github.com/veynu/veynu/commit/d524a2e934e444b6a6efe9280cf39b62db603426) Remove `Disposable.IsDisposed`. There is no replacement for querying an individual registration’s state. Call `Disposable.Dispose` directly to cancel a registration. Repeated cancellation returns `nil` even during teardown.
+
 ## [0.2.0]
 
 ### Breaking Changes
