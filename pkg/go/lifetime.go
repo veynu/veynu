@@ -136,20 +136,6 @@ func (c Context) EffectWith(setup func(Disposable) func()) (Disposable, error) {
 	return d, nil
 }
 
-// IsDisposed reports whether the registration is cancelled, removed, or
-// no longer reachable through the handle. It reports false during ordinary
-// cleanup and true during cleanup after cancellation.
-func (d Disposable) IsDisposed() bool {
-	l := d.lifetime.Value()
-	if l == nil {
-		return true
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	s, ok := l.slots.Get(d.key)
-	return !ok || s.kind == slotCancelled
-}
-
 // Dispose cancels a pending registration without interrupting setup or runs
 // the committed cleanup once. It returns nil for a missing or cancelled
 // registration, even while immediate cleanup after cancellation is running.

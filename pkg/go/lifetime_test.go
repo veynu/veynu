@@ -72,12 +72,12 @@ func TestStaleDisposable(t *testing.T) {
 	check(t, d.Dispose(), nil)
 	next := must(c.Effect(func() { n++ }))
 	check(t, copy.Dispose(), nil)
-	if n != 1 || !copy.IsDisposed() || next.IsDisposed() {
+	if n != 1 {
 		t.Fatal("stale handle")
 	}
 	check(t, c.Dispose(), nil)
 	check(t, next.Dispose(), nil)
-	if n != 2 || !next.IsDisposed() {
+	if n != 2 {
 		t.Fatal(n)
 	}
 }
@@ -98,7 +98,8 @@ func TestCleanupPanic(t *testing.T) {
 	last := must(c.Effect(func() { n++ }))
 	d := must(c.Effect(func() { panic("boom") }))
 	expectPanic(t, func() { c.Dispose() })
-	if c.State() != Disposing || !d.IsDisposed() || n != 0 {
+	check(t, d.Dispose(), nil)
+	if c.State() != Disposing || n != 0 {
 		t.Fatal("panic state")
 	}
 	check(t, last.Dispose(), ErrContextBusy)
@@ -112,19 +113,15 @@ func TestSelfCancel(t *testing.T) {
 	c := New()
 	n := 0
 	d := must(c.EffectWith(func(d Disposable) func() {
-		if d.IsDisposed() {
-			t.Fatal("pending")
-		}
 		check(t, d.Dispose(), nil)
 		check(t, d.Dispose(), nil)
 		return func() {
-			if !d.IsDisposed() {
-				t.Fatal("cancelled")
-			}
+			check(t, d.Dispose(), nil)
 			n++
 		}
 	}))
-	if !d.IsDisposed() || n != 1 {
+	check(t, d.Dispose(), nil)
+	if n != 1 {
 		t.Fatal(n)
 	}
 	check(t, c.Dispose(), nil)
@@ -137,12 +134,16 @@ func TestSetupPanic(t *testing.T) {
 	c := New()
 	var escaped Disposable
 	expectPanic(t, func() { c.EffectWith(func(d Disposable) func() { escaped = d; panic("boom") }) })
-	next := must(c.Effect(nil))
+	n := 0
+	must(c.Effect(func() { n++ }))
 	check(t, escaped.Dispose(), nil)
-	if !escaped.IsDisposed() || next.IsDisposed() {
+	if n != 0 {
 		t.Fatal("slot reuse")
 	}
 	check(t, c.Dispose(), nil)
+	if n != 1 {
+		t.Fatal(n)
+	}
 }
 
 func TestImmediateCleanupPanic(t *testing.T) {

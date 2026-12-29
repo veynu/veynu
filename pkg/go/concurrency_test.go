@@ -64,9 +64,6 @@ func TestRunningCleanup(t *testing.T) {
 			result := make(chan error, 1)
 			go func() { result <- run() }()
 			waitFor(t, started)
-			if d.IsDisposed() {
-				t.Fatal("running handle marked disposed")
-			}
 			check(t, d.Dispose(), ErrContextBusy)
 			check(t, parent.Dispose(), ErrContextBusy)
 			check(t, child.Dispose(), ErrContextBusy)
@@ -78,7 +75,8 @@ func TestRunningCleanup(t *testing.T) {
 			check(t, waitFor(t, done), ErrContextBusy)
 			check(t, waitFor(t, result), nil)
 			check(t, parent.Dispose(), nil)
-			if !d.IsDisposed() || !parent.IsDisposed() || !child.IsDisposed() {
+			check(t, d.Dispose(), nil)
+			if !parent.IsDisposed() || !child.IsDisposed() {
 				t.Fatal("retry")
 			}
 		})
@@ -98,12 +96,13 @@ func TestPendingAndImmediateCleanup(t *testing.T) {
 	}()
 	d := waitFor(t, started)
 	check(t, c.Dispose(), ErrContextBusy)
-	if !d.IsDisposed() || c.State() != Disposing {
+	if c.State() != Disposing {
 		t.Fatal("pending cancellation")
 	}
 	check(t, d.Dispose(), nil)
 	close(resume)
 	waitFor(t, cleaning)
+	check(t, d.Dispose(), nil)
 	check(t, c.Dispose(), ErrContextBusy)
 	close(finish)
 	check(t, waitFor(t, done), nil)

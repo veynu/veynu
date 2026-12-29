@@ -105,9 +105,7 @@ func TestJoinAndExtend(t *testing.T) {
 		t.Fatal("snapshot followed replacement")
 	}
 	check(t, a.Dispose(), nil)
-	if !self.IsDisposed() {
-		t.Fatal("self link")
-	}
+	check(t, self.Dispose(), nil)
 }
 
 func TestExtendConflict(t *testing.T) {
@@ -182,7 +180,8 @@ func TestWeakOwnership(t *testing.T) {
 	}()
 	for range 10 {
 		runtime.GC()
-		if _, ok := w.Upgrade(); !ok && handle.IsDisposed() && !must(viewer.Has[int]()) && !must(snapshot.Has[int]()) {
+		if _, ok := w.Upgrade(); !ok && !must(viewer.Has[int]()) && !must(snapshot.Has[int]()) {
+			check(t, handle.Dispose(), nil)
 			return
 		}
 	}
@@ -212,15 +211,16 @@ func TestSharedScopeLinkOwner(t *testing.T) {
 		t.Fatal("shared link missing")
 	}
 	check(t, child.Dispose(), nil)
-	if !link.IsDisposed() || must(owner.Has[int]()) || !must(target.Has[int]()) {
+	if must(owner.Has[int]()) || !must(target.Has[int]()) {
 		t.Fatal("shared link cleanup")
 	}
+	check(t, link.Dispose(), nil)
 }
 
 func TestZeroValues(t *testing.T) {
 	var c Context
 	var d Disposable
-	if unsafe.Sizeof(c) != 2*unsafe.Sizeof(uintptr(0)) || !c.IsDisposed() || c.IsActive() || !d.IsDisposed() || must(c.Has[int]()) {
+	if unsafe.Sizeof(c) != 2*unsafe.Sizeof(uintptr(0)) || !c.IsDisposed() || c.IsActive() || must(c.Has[int]()) {
 		t.Fatal("zero values or context size")
 	}
 	if _, ok := c.Downgrade().Upgrade(); ok {
